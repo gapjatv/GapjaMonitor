@@ -200,6 +200,15 @@ object Prefs {
     /** [음성만] 켜면 보스 사진·예상보스 4마리 사진을 숨기고 음성으로만 알린다 (v2.6) */
     fun voiceOnly(ctx: Context): Boolean = sp(ctx).getBoolean("ov_voice_only", false)
 
+    /**
+     * 보스볼륨 — 보스 알림 음성(보스 이름·위험 경보·80R 안내·남은 보스 안내) 크기 (0~100%, v3.8).
+     * 폰의 미디어 볼륨에 곱해지는 비율이다. 100 = 지금까지와 같은 크기, 낮추면 그만큼 작아진다.
+     */
+    fun bossVolume(ctx: Context): Int = sp(ctx).getInt("boss_volume", 100).coerceIn(0, 100)
+
+    fun setBossVolume(ctx: Context, pct: Int) =
+        sp(ctx).edit().putInt("boss_volume", pct.coerceIn(0, 100)).apply()
+
     fun setVoiceOnly(ctx: Context, on: Boolean) =
         sp(ctx).edit().putBoolean("ov_voice_only", on).apply()
 

@@ -147,6 +147,110 @@ object Predictor {
     fun remainingSpeech(names: List<String>): String =
         "80라운드 예상보스는 ${names.joinToString(", ")}${iga(names.lastOrNull() ?: "")} 남아 있습니다"
 
+    // ── 남은 보스 확률 (v3.8) — PC판 calc_remaining_boss_probs / build_remaining_boss_briefing 과 같은 기준 ──
+
+    /** 남은 후보 한 마리의 상대 확률 (남은 후보끼리 합이 100%) */
+    data class BossChance(val name: String, val pct: Double)
+
+    /**
+     * 남은 후보 확률 계산 결과.
+     * @param list 확률 높은 순 (같으면 이름순)
+     * @param basis 어떤 기록으로 계산했는지 설명
+     * @param hasData 누적 기록으로 계산했으면 true, 기록이 없어 똑같이 나눴으면 false
+     */
+    data class ChanceResult(val list: List<BossChance>, val basis: String, val hasData: Boolean)
+
+    const val BASIS_SLOT = "라운드별 기록"
+    const val BASIS_OVERALL = "전체 등장 확률"
+    const val BASIS_NONE = "기록 없음(똑같이 나눔)"
+
+    /**
+     * 남은 후보들끼리의 '상대 출현 확률'을 누적 기록(과거 판들)으로 계산한다.
+     * 합이 100% 가 되게 정규화하므로 "남은 것들 중에 누가 제일 유력한가"를 바로 알 수 있다.
+     *
+     * [기준 우선순위] — PC판과 같다
+     *   ① 라운드별 기록: 같은 자리(slot 번째 메인보스 = slot×10 라운드)에 그 보스가 몇 번 나왔나  ← 가장 정확
+     *   ② 전체 등장 확률: ①이 전부 0이면, 그 보스가 나올 기회가 있었던 판 중 몇 번 나왔나
+     *   ③ 똑같이 나눔: 기록이 아예 없을 때
+     *
+     * @param cands 남은 후보
+     * @param games 누적 기록(침공 판들)
+     * @param slot 다음에 나올 메인보스 순번 (70R 보스가 나온 직후면 8 = 80라운드)
+     */
+    fun remainingChances(cands: List<String>, games: List<GameRecord>, slot: Int): ChanceResult {
+        if (cands.isEmpty()) return ChanceResult(emptyList(), "후보 없음", false)
+        val idx = slot - 1
+
+        // ① 라운드별 기록
+        val bySlot = HashMap<String, Double>()
+        for (n in cands) {
+            bySlot[n] = if (idx < 0) 0.0
+            else games.count { it.main.size > idx && it.main[idx] == n }.toDouble()
+        }
+        if (bySlot.values.sum() > 0.0) return normalized(cands, bySlot, BASIS_SLOT, true)
+
+        // ② 전체 등장 확률 — 그 보스의 평균 등장 순번까지 진행된 판만 분모로 쓴다 (짧게 끝난 판은 빠짐)
+        val overall = HashMap<String, Double>()
+        for (n in cands) {
+            val slots = ArrayList<Int>()
+            for (g in games) {
+                val i = g.main.indexOf(n)
+                if (i >= 0) slots.add(i + 1)
+            }
+            if (slots.isEmpty()) { overall[n] = 0.0; continue }
+            val avg = Math.round(slots.sum().toDouble() / slots.size).toInt().coerceAtLeast(1)
+            val denom = games.count { it.main.size >= avg }.coerceAtLeast(slots.size)
+            overall[n] = minOf(100.0, slots.size * 100.0 / denom)
+        }
+        if (overall.values.sum() > 0.0) return normalized(cands, overall, BASIS_OVERALL, true)
+
+        // ③ 기록이 없으면 똑같이 나눈다
+        val even = 100.0 / cands.size
+        return ChanceResult(
+            cands.map { BossChance(it, even) }.sortedBy { it.name }, BASIS_NONE, false
+        )
+    }
+
+    private fun normalized(
+        cands: List<String>, w: Map<String, Double>, basis: String, hasData: Boolean
+    ): ChanceResult {
+        val total = cands.sumOf { w[it] ?: 0.0 }
+        val list = cands
+            .map { BossChance(it, (w[it] ?: 0.0) / total * 100.0) }
+            .sortedWith(compareBy({ -it.pct }, { it.name }))
+        return ChanceResult(list, basis, hasData)
+    }
+
+    /** 확률 글자 — 소수 첫째 자리까지, 끝이 .0 이면 정수로 (예: 60 / 33.3) */
+    fun pctText(pct: Double): String =
+        String.format(java.util.Locale.US, "%.1f", pct).trimEnd('0').trimEnd('.')
+
+    /**
+     * 남은 후보 + 가장 높은 보스를 한 문장으로 만든다.
+     *   예) "80라운드 예상보스는 양술사, 사신, 닥터, 샤먼이 남아 있습니다. 양술사 60퍼센트로 가장 높습니다"
+     * 이름은 확률 높은 순으로 차례대로 읽는다.
+     * 기록이 없어 똑같이 나눈 경우에는 '가장 높은' 보스를 말하지 않는다 (의미가 없으므로 이름만 읽는다).
+     * 1등이 공동이면 공동 1등을 모두 말한다.
+     */
+    fun remainingSpeechWithChances(r: ChanceResult): String {
+        val names = r.list.map { it.name }
+        if (names.isEmpty()) return ""
+        val head = remainingSpeech(names)
+        if (!r.hasData) return head
+        val top = r.list.first()
+        val tops = r.list.filter { top.pct - it.pct < 0.05 }
+        val tail = if (tops.size == 1)
+            "${top.name} ${pctText(top.pct)}퍼센트로 가장 높습니다"
+        else
+            "${tops.joinToString(", ") { it.name }} 각각 ${pctText(top.pct)}퍼센트로 가장 높습니다"
+        return "$head. $tail"
+    }
+
+    /** 로그용 한 줄 — 예) "1위 양술사(60.0%) / 2위 사신(25.0%) …  [기준: 라운드별 기록]" */
+    fun chanceLog(r: ChanceResult): String =
+        r.list.mapIndexed { i, c -> "${i + 1}위 ${c.name}(${String.format(java.util.Locale.US, "%.1f", c.pct)}%)" }.joinToString(" / ") +
+                "  [기준: ${r.basis}]"
+
     /**
      * 일반 침공 보스 마릿수 — 침공특수보스는 세지 않는다.
      * PC판의 `len([b for b in order if b not in INVASION_HIDDEN_BOSSES])` 와 같다.

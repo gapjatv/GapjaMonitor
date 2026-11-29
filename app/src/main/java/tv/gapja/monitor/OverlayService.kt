@@ -856,6 +856,29 @@ class OverlayService : Service() {
             })
         })
 
+        // 보스볼륨 — 보스 알림 음성 크기 (0~100%, v3.8). 막대에서 손을 떼면 샘플 음성이 나온다
+        val volLabel = label("")
+        fun syncVol() {
+            val p = Prefs.bossVolume(this)
+            volLabel.text = "보스볼륨: $p%" + if (p >= 100) " (기본)" else if (p == 0) " (무음)" else ""
+        }
+        syncVol()
+        try { if (sampleSpeaker == null) sampleSpeaker = Speaker(this) } catch (_: Exception) {}   // 샘플 음성 준비
+        box.addView(volLabel)
+        box.addView(SeekBar(uiCtx).apply {
+            setPadding(dp(10), dp(3), dp(10), dp(3))
+            setMax(100)
+            setProgress(Prefs.bossVolume(this@OverlayService))
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(s: SeekBar?, p: Int, u: Boolean) {
+                    if (!u) return
+                    Prefs.setBossVolume(this@OverlayService, p); syncVol()
+                }
+                override fun onStartTrackingTouch(s: SeekBar?) {}
+                override fun onStopTrackingTouch(s: SeekBar?) { sampleVoice() }
+            })
+        })
+
         // 배치
         val row = LinearLayout(uiCtx).apply { orientation = LinearLayout.HORIZONTAL }
         row.addView(label("배치  "))
@@ -1500,7 +1523,19 @@ class OverlayService : Service() {
         render()
     }
 
+    /** 보스볼륨 샘플 — 막대에서 손을 떼면 지금 크기로 짧게 읽어 준다 (처음 쓸 때 음성 엔진을 만든다) */
+    private var sampleSpeaker: Speaker? = null
+
+    private fun sampleVoice() {
+        try {
+            val sp = sampleSpeaker ?: Speaker(this).also { sampleSpeaker = it }
+            sp.say("보스 알림 음량입니다")
+        } catch (_: Exception) {}
+    }
+
     override fun onDestroy() {
+        try { sampleSpeaker?.release() } catch (_: Exception) {}
+        sampleSpeaker = null
         main.removeCallbacks(fadeRunnable)
         main.removeCallbacks(resizeTick)
         main.removeCallbacks(remainTick)

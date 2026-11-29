@@ -541,6 +541,11 @@ class MainActivity : AppCompatActivity() {
         // ── 음성 ──
         col.addView(h("음성"))
         col.addView(check("보스 인식 음성", Prefs.voiceEnabled(this)) { Prefs.setVoiceEnabled(this, it) })
+        // 보스볼륨 (v3.8) — 보스 알림 음성 크기. 막대에서 손을 떼면 샘플 음성이 나온다
+        col.addView(slider("보스볼륨", 0, 100, Prefs.bossVolume(this), "%") {
+            Prefs.setBossVolume(this, it)
+            speaker.say("보스 알림 음량입니다")
+        })
         col.addView(row(
             btn("🔈 음성 테스트", "#16A085") { speaker.sayBoss("그런트") },
             btn("🔊 MP3 추가", "#2980B9") { pickVoices.launch(arrayOf("audio/mpeg")) }
@@ -781,8 +786,9 @@ class MainActivity : AppCompatActivity() {
         col.addView(h("남은 보스 4마리 예측 (침공)"))
         col.addView(body(
             "침공에서 70R 보스가 나와 남은 후보가 4마리가 되면, 그 4마리를 사진으로 보여 주고 " +
-            "\"80라운드 예상보스는 그런트, 샤먼, 매지션, 사신이 남아 있습니다\" 처럼 읽어 줍니다. (PC판과 같은 기준) " +
-            "사진 크기·위치는 게임 위 [보스설정] → [위치조절] 에서 바꿉니다."
+            "\"80라운드 예상보스는 사신, 그런트, 샤먼, 매지션이 남아 있습니다. 사신 40퍼센트로 가장 높습니다\" 처럼 읽어 줍니다. " +
+            "이름은 확률이 높은 순서대로 읽고, 확률은 그동안 쌓인 침공 기록(분석 화면의 판 수)으로 PC판과 같은 방식으로 계산합니다. " +
+            "기록이 하나도 없으면 이름만 읽습니다. 사진 크기·위치는 게임 위 [보스설정] → [위치조절] 에서 바꿉니다."
         ))
         col.addView(check("남은 보스 4마리 화면·음성 안내", Prefs.remainEnabled(this)) {
             Prefs.setRemainEnabled(this, it)

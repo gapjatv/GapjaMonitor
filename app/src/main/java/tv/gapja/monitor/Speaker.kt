@@ -159,6 +159,9 @@ class Speaker(private val ctx: Context) {
                 setDataSource(f.absolutePath)
                 setOnCompletionListener { playNext() }
                 setOnErrorListener { _, _, _ -> playNext(); true }
+                // 보스볼륨 (v3.8) — 폰 미디어 볼륨에 곱해진다
+                val v = volume()
+                setVolume(v, v)
                 prepare()
                 start()
             }
@@ -218,7 +221,12 @@ class Speaker(private val ctx: Context) {
     /** 내장 TTS 에 '미디어 소리로 읽어라' 고 알려 주는 값 (setAudioAttributes 를 무시하는 엔진 대비) */
     private fun mediaParams(): Bundle = Bundle().apply {
         putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC)
+        // 보스볼륨 (v3.8) — 내장 TTS 음량 (0.0 ~ 1.0)
+        putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, volume())
     }
+
+    /** 보스볼륨 (0.0 ~ 1.0) — 말할 때마다 설정값을 읽어서 바로 반영된다 */
+    private fun volume(): Float = Prefs.bossVolume(ctx) / 100f
 
     companion object {
         private const val TAG = "Speaker"

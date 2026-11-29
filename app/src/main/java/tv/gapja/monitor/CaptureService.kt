@@ -1159,9 +1159,14 @@ class CaptureService : Service() {
             if (gen != gameGen || mine != remainSeq) return@postDelayed
             val now = Predictor.remainingToAnnounce(session.activationOrder, session.mode)
                 ?: return@postDelayed
+            // v3.8: 누적 기록(과거 판들)으로 남은 후보끼리의 확률을 계산한다 — 이름은 확률 높은 순으로 읽고,
+            //       가장 높은 보스와 확률도 함께 알려 준다. (기록이 없으면 이름만)
+            val slot = session.mainCount() + 1
+            val chances = Predictor.remainingChances(now, seq.games, slot)
             Bus.log("🔮 [80R 예상보스] 남은 후보: ${now.joinToString(", ")}")
+            Bus.log("📊 [80R 확률] 누적 ${seq.games.size}판 기준 — ${Predictor.chanceLog(chances)}")
             Bus.showRemaining(now, Prefs.remainShowSec(this) * 1000L)
-            speaker.say(Predictor.remainingSpeech(now))
+            speaker.say(Predictor.remainingSpeechWithChances(chances))
         }, delayMs)
     }
 
