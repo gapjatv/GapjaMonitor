@@ -40,7 +40,7 @@ object GitHubSync {
 
     const val REPO = "gapjatv/png"
     const val BRANCH = "main"
-    private const val API = "https://api.github.com"
+    internal const val API = "https://api.github.com"
     private const val TAG = "GitHubSync"
 
     /** 이 기기 사진을 올릴 폴더 — 뮤뮤(x86)는 mumu, 핸드폰은 phone */
@@ -62,7 +62,7 @@ object GitHubSync {
     @Volatile private var netWatched = false
     @Volatile private var lastAuthLogAt = 0L
 
-    private val http: OkHttpClient by lazy {
+    internal val http: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
@@ -180,7 +180,7 @@ object GitHubSync {
             cm.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
                     // 연결 직후에는 아직 불안정할 수 있어 3초 뒤에
-                    main.postDelayed({ flush(app) }, 3000)
+                    main.postDelayed({ flush(app); StatsSync.syncAsync(app, force = true) }, 3000)
                 }
             })
         } catch (e: Exception) {
@@ -303,9 +303,9 @@ object GitHubSync {
         return Res.BAD
     }
 
-    private val JSON = "application/json; charset=utf-8".toMediaType()
+    internal val JSON = "application/json; charset=utf-8".toMediaType()
 
-    private fun req(token: String, url: String): Request.Builder = Request.Builder()
+    internal fun req(token: String, url: String): Request.Builder = Request.Builder()
         .url(url)
         .header("Authorization", "Bearer $token")
         .header("Accept", "application/vnd.github+json")
@@ -313,11 +313,11 @@ object GitHubSync {
         .header("User-Agent", "UnbbalBossAlarm-Android")
 
     /** 한글 파일 이름을 주소에 넣을 수 있게 바꾼다 (폴더 구분 / 는 그대로) */
-    private fun enc(path: String): String =
+    internal fun enc(path: String): String =
         path.split("/").joinToString("/") { URLEncoder.encode(it, "UTF-8").replace("+", "%20") }
 
     /** 깃허브가 파일마다 붙이는 이름표(blob sha) — 같으면 똑같은 사진이다 */
-    private fun blobSha(bytes: ByteArray): String {
+    internal fun blobSha(bytes: ByteArray): String {
         val md = MessageDigest.getInstance("SHA-1")
         md.update("blob ${bytes.size}\u0000".toByteArray(Charsets.UTF_8))
         md.update(bytes)

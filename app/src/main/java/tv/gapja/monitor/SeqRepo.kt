@@ -20,23 +20,27 @@ class SeqRepo(private val ctx: Context) {
     private val file: File get() = File(ctx.filesDir, FILE_NAME)
 
     fun load(): SeqStore {
-        return try {
-            if (!file.exists()) SeqStore()
-            else SeqJson.parse(file.readText(Charsets.UTF_8))
-        } catch (e: Exception) {
-            Log.w(TAG, "기록 읽기 실패", e); SeqStore()
+        synchronized(LOCK) {
+            return try {
+                if (!file.exists()) SeqStore()
+                else SeqJson.parse(file.readText(Charsets.UTF_8))
+            } catch (e: Exception) {
+                Log.w(TAG, "기록 읽기 실패", e); SeqStore()
+            }
         }
     }
 
     fun save(store: SeqStore) {
-        try {
-            // 쓰다가 앱이 죽어도 기존 기록이 남도록 임시 파일에 먼저 쓴다
-            val tmp = File(ctx.filesDir, "$FILE_NAME.tmp")
-            tmp.writeText(store.toJson(), Charsets.UTF_8)
-            if (file.exists()) file.delete()
-            tmp.renameTo(file)
-        } catch (e: Exception) {
-            Log.w(TAG, "기록 저장 실패", e)
+        synchronized(LOCK) {
+            try {
+                // 쓰다가 앱이 죽어도 기존 기록이 남도록 임시 파일에 먼저 쓴다
+                val tmp = File(ctx.filesDir, "$FILE_NAME.tmp")
+                tmp.writeText(store.toJson(), Charsets.UTF_8)
+                if (file.exists()) file.delete()
+                tmp.renameTo(file)
+            } catch (e: Exception) {
+                Log.w(TAG, "기록 저장 실패", e)
+            }
         }
     }
 
@@ -52,20 +56,35 @@ class SeqRepo(private val ctx: Context) {
             val incoming = SeqJson.parse(text)
             val seen = into.games.map { it.t + "|" + it.main.joinToString(",") }.toHashSet()
             var n = 0
-            val added = ArrayList<GameRecord>()
             for (g in incoming.games) {
                 val key = g.t + "|" + g.main.joinToString(",")
-                if (seen.add(key) && into.add(g)) { n++; added.add(g) }
+                if (seen.add(key) && into.add(g)) n++
             }
-            if (n > 0) {
-                save(into)
-                // v4.0: PC 통계(boss_mode_stats.json)에 이미 들어 있는 판을 확률에서 또 세지 않도록 표시한다
-                StatsRepo.markImported(ctx, added)
-            }
+            if (n > 0) save(into)
             n
         } catch (e: Exception) {
             Log.w(TAG, "가져오기 실패", e); 0
         }
+    }
+
+    /** v4.2: 한 판을 파일에 더한다 — 동기화가 같은 때에 기록을 합쳐도 서로 덮어쓰지 않게 잠그고 한다 */
+    fun addGame(rec: GameRecord): Boolean = synchronized(LOCK) {
+        val s = load()
+        val ok = s.add(rec)
+        if (ok) save(s)
+        ok
+    }
+
+    /** v4.2: 다른 기기의 시퀀스 기록을 합친다 (같은 판은 한 번만) — 새로 늘어난 판 수 */
+    fun mergeIncoming(incoming: SeqStore): Int = synchronized(LOCK) {
+        val s = load()
+        val seen = s.games.map { it.t + "|" + it.main.joinToString(",") }.toHashSet()
+        var n = 0
+        for (g in incoming.games) {
+            if (seen.add(g.t + "|" + g.main.joinToString(",")) && s.add(g)) n++
+        }
+        if (n > 0) { s.games.sortBy { it.t }; save(s) }
+        n
     }
 
     /** 공유용 CSV를 만들어 경로를 돌려준다 (엑셀에서 바로 열리는 utf-8-sig) */
@@ -107,5 +126,6 @@ class SeqRepo(private val ctx: Context) {
     companion object {
         private const val TAG = "SeqRepo"
         const val FILE_NAME = "boss_sequences.json"
+        private val LOCK = Any()
     }
 }

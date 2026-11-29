@@ -495,19 +495,5 @@ object Prefs {
     fun setGhStatus(ctx: Context, v: String) =
         sp(ctx).edit().putString("gh_status", v).apply()
 
-    // ── PC 통계(boss_mode_stats.json) 연결 (v4.0) ─────────────────
-
-    /** 계속 연결해 둔 PC 통계 파일 주소 (없으면 빈 글) */
-    fun statsUri(ctx: Context): String = sp(ctx).getString("stats_uri", "") ?: ""
-
-    fun setStatsUri(ctx: Context, v: String) =
-        sp(ctx).edit().putString("stats_uri", v).apply()
-
-    /** PC 통계를 처음 연결한 시각 "yyyy-MM-dd HH:mm" — 이 뒤에 앱에서 쌓은 판부터 PC 숫자 위에 더한다 */
-    fun statsLinkedAt(ctx: Context): String = sp(ctx).getString("stats_linked_at", "") ?: ""
-
-    fun setStatsLinkedAt(ctx: Context, v: String) =
-        sp(ctx).edit().putString("stats_linked_at", v).apply()
-
     private val ghLock = Any()
 }

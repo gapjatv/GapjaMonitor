@@ -1,257 +1,203 @@
 package tv.gapja.monitor
 
 import android.content.Context
-import android.content.Intent
-import android.net.Uri
 import android.util.Log
 import org.json.JSONObject
-import tv.gapja.monitor.core.GameRecord
-import tv.gapja.monitor.core.PcModeStats
+import tv.gapja.monitor.core.ModeBlock
+import tv.gapja.monitor.core.ModeStats
 import java.io.File
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
+import java.util.TreeMap
 
 /**
- * PC판 누적 통계(boss_mode_stats.json) 연결 담당 (v4.0)
+ * 보스 등장 통계 저장소 (v4.2) — PC판 boss_mode_stats.json 과 같은 구조.
  *
  * [하는 일]
- *   1) 갑자님이 고른 boss_mode_stats.json 을 읽어 앱 안에 사본(pc_mode_stats.json)으로 보관한다.
- *   2) 그 파일을 '계속 연결'해 둔다 — 남은 보스 확률을 계산하기 전마다 다시 읽어서
- *      PC가 파일을 새로 저장했다면 최신 숫자로 바뀐다. (뮤뮤 공유 폴더에 PC가 저장하면 실시간)
- *   3) 연결한 뒤 앱에서 직접 쌓은 판은 PC 숫자 위에 더해서 확률을 계산한다.
- *      (PC 숫자에 이미 들어 있는 판을 또 세지 않도록, 가져온 기록 판은 더하지 않는다)
+ *   1) 이 기기가 직접 쌓은 숫자('내 통계')를 own_mode_stats.json 에 쌓는다.
+ *      PC판과 똑같은 기준으로 센다 — 자동 인식된 보스만, 판이 끝나면 판수 +1, 되돌리면 -1.
+ *   2) 다른 기기(PC·폰·뮤뮤)가 깃허브에 올린 숫자를 remote_stats/ 폴더에 받아 둔다. (StatsSync 가 받아 온다)
+ *   3) '내 통계 + 다른 기기 통계'를 더한 합산 통계를 돌려준다 — 남은 보스 확률은 이 합산으로 계산한다.
  *
- * PC판 파일은 읽기만 한다. 앱이 PC 파일을 고치지는 않는다.
+ * 각 기기는 자기 숫자만 자기 파일로 올리므로 서로 덮어쓰는 일이 없고, 같은 숫자를 두 번 더하는 일도 없다.
  */
 object StatsRepo {
 
     private const val TAG = "StatsRepo"
-    private const val SNAP_FILE = "pc_mode_stats.json"
-    private const val IMPORTED_FILE = "imported_seq_keys.txt"
-    private const val MAX_BYTES = 4 * 1024 * 1024
-    private const val MIN_GAP_MS = 3000L
+    private const val OWN_FILE = "own_mode_stats.json"
+    private const val REMOTE_DIR = "remote_stats"
 
     private val lock = Any()
-    @Volatile private var cache: PcModeStats? = null
-    @Volatile private var cacheStamp = -1L
-    @Volatile private var lastTryMs = 0L
-    @Volatile private var lastOkMs = 0L
-    @Volatile private var lastError = ""
+    private var own: ModeStats? = null
+    @Volatile private var ownVersion = 0L
 
-    private fun snapFile(ctx: Context) = File(ctx.filesDir, SNAP_FILE)
+    @Volatile private var mergedCache: ModeStats? = null
+    @Volatile private var mergedStamp = ""
 
-    // ── 읽기 ─────────────────────────────────────────────────────
+    // ── JSON (PC판과 같은 모양) ─────────────────────────────────────
 
-    /** boss_mode_stats.json 글자를 읽어 침공 통계로 바꾼다. 침공 항목이 없으면 null */
-    fun parse(text: String): PcModeStats? {
-        return try {
-            val inv = JSONObject(text).optJSONObject("invasion") ?: return null
-            val slotHist = HashMap<String, Map<Int, Int>>()
-            inv.optJSONObject("slot_hist")?.let { sh ->
-                for (boss in sh.keys()) {
-                    val o = sh.optJSONObject(boss) ?: continue
-                    val m = HashMap<Int, Int>()
-                    for (k in o.keys()) {
-                        val slot = k.toIntOrNull() ?: continue
-                        val n = o.optInt(k, 0)
-                        if (n > 0) m[slot] = n
-                    }
-                    slotHist[boss] = m
-                }
+    private fun blockToJson(b: ModeBlock): JSONObject {
+        val o = JSONObject()
+        o.put("games", b.games)
+        o.put("depth_hist", JSONObject().also { j -> TreeMap(b.depthHist).forEach { (k, v) -> j.put(k.toString(), v) } })
+        o.put("bosses", JSONObject().also { j -> TreeMap(b.bosses).forEach { (k, v) -> j.put(k, v) } })
+        o.put("slots", JSONObject().also { j ->
+            TreeMap(b.slots).forEach { (k, v) -> j.put(k, org.json.JSONArray().put(v[0]).put(v[1])) }
+        })
+        o.put("main_depth_hist", JSONObject().also { j -> TreeMap(b.mainDepthHist).forEach { (k, v) -> j.put(k.toString(), v) } })
+        o.put("slot_hist", JSONObject().also { j ->
+            TreeMap(b.slotHist).forEach { (boss, h) ->
+                j.put(boss, JSONObject().also { hj -> TreeMap(h).forEach { (s, c) -> hj.put(s.toString(), c) } })
             }
-            val depth = HashMap<Int, Int>()
-            inv.optJSONObject("main_depth_hist")?.let { dh ->
-                for (k in dh.keys()) {
-                    val d = k.toIntOrNull() ?: continue
-                    val n = dh.optInt(k, 0)
-                    if (n > 0) depth[d] = n
-                }
-            }
-            val p80 = inv.optJSONObject("pred80")
-            PcModeStats(
-                games = inv.optInt("games", 0),
-                slotHist = slotHist,
-                mainDepthHist = depth,
-                pred80Hit = p80?.optInt("hit", 0) ?: 0,
-                pred80Miss = p80?.optInt("miss", 0) ?: 0
-            )
-        } catch (e: Exception) {
-            Log.w(TAG, "PC 통계 해석 실패", e); null
-        }
+        })
+        if (b.pred80Hit > 0 || b.pred80Miss > 0)
+            o.put("pred80", JSONObject().put("hit", b.pred80Hit).put("miss", b.pred80Miss))
+        return o
     }
 
-    /** 앱 안에 보관 중인 PC 통계 (없으면 null). 파일이 바뀐 때만 다시 읽는다 */
-    fun snapshot(ctx: Context): PcModeStats? {
-        val f = snapFile(ctx)
-        if (!f.exists()) { cache = null; cacheStamp = -1L; return null }
-        val stamp = f.lastModified() * 31 + f.length()
-        if (stamp == cacheStamp) return cache
-        return synchronized(lock) {
-            try {
-                val s = parse(f.readText(Charsets.UTF_8))
-                cache = s; cacheStamp = stamp; s
-            } catch (e: Exception) {
-                Log.w(TAG, "보관 사본 읽기 실패", e); null
+    fun toJson(s: ModeStats): String =
+        JSONObject().put("normal", blockToJson(s.normal)).put("invasion", blockToJson(s.invasion)).toString()
+
+    private fun parseBlock(o: JSONObject?, into: ModeBlock) {
+        if (o == null) return
+        into.games = o.optInt("games", 0)
+        o.optJSONObject("depth_hist")?.let { j ->
+            for (k in j.keys()) { val d = k.toIntOrNull() ?: continue; val n = j.optInt(k, 0); if (n > 0) into.depthHist[d] = n }
+        }
+        o.optJSONObject("bosses")?.let { j ->
+            for (k in j.keys()) { val n = j.optInt(k, 0); if (n > 0) into.bosses[k] = n }
+        }
+        o.optJSONObject("slots")?.let { j ->
+            for (k in j.keys()) {
+                val a = j.optJSONArray(k) ?: continue
+                into.slots[k] = intArrayOf(a.optInt(0, 0), a.optInt(1, 0))
             }
         }
-    }
-
-    fun linked(ctx: Context): Boolean = Prefs.statsUri(ctx).isNotBlank()
-
-    // ── 연결 · 새로 읽기 ─────────────────────────────────────────
-
-    private fun readUri(ctx: Context, uri: Uri): String {
-        val bytes = ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-            ?: throw IllegalStateException("파일을 열 수 없습니다")
-        if (bytes.size > MAX_BYTES) throw IllegalStateException("파일이 너무 큽니다")
-        return String(bytes, Charsets.UTF_8)
-    }
-
-    private fun storeSnapshot(ctx: Context, text: String) {
-        val f = snapFile(ctx)
-        val tmp = File(ctx.filesDir, "$SNAP_FILE.tmp")
-        tmp.writeText(text, Charsets.UTF_8)
-        if (f.exists()) f.delete()
-        tmp.renameTo(f)
-        cacheStamp = -1L
-    }
-
-    /**
-     * 고른 파일을 읽어 보관하고 계속 연결한다. (⚠️ 파일 읽기가 있어서 화면 스레드 밖에서 부른다)
-     * @return (성공 여부, 안내 글)
-     */
-    fun link(ctx: Context, uri: Uri): Pair<Boolean, String> {
-        val app = ctx.applicationContext
-        return try {
-            val text = readUri(app, uri)
-            val s = parse(text)
-                ?: return false to "❌ 이 파일에는 침공 통계가 없습니다. PC 폴더의 boss_mode_stats.json 이 맞는지 확인해 주세요."
-            try {
-                app.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            } catch (e: Exception) {
-                Log.w(TAG, "계속 읽기 권한을 잡지 못했습니다 (이번 한 번만 가져옵니다)", e)
-            }
-            if (!snapFile(app).exists() || Prefs.statsLinkedAt(app).isBlank()) {
-                Prefs.setStatsLinkedAt(app, SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.KOREA).format(Date()))
-            }
-            storeSnapshot(app, text)
-            Prefs.setStatsUri(app, uri.toString())
-            lastOkMs = System.currentTimeMillis(); lastError = ""
-            true to "✅ PC 통계를 연결했습니다 — 침공 ${s.games}판 (80라운드까지 간 판 ${s.reachedSlot(8)}판)"
-        } catch (e: Exception) {
-            Log.w(TAG, "연결 실패", e)
-            false to "❌ PC 통계를 읽지 못했습니다: ${e.message}"
+        o.optJSONObject("main_depth_hist")?.let { j ->
+            for (k in j.keys()) { val d = k.toIntOrNull() ?: continue; val n = j.optInt(k, 0); if (n > 0) into.mainDepthHist[d] = n }
         }
+        o.optJSONObject("slot_hist")?.let { j ->
+            for (boss in j.keys()) {
+                val h = j.optJSONObject(boss) ?: continue
+                val m = HashMap<Int, Int>()
+                for (k in h.keys()) { val s = k.toIntOrNull() ?: continue; val n = h.optInt(k, 0); if (n > 0) m[s] = n }
+                if (m.isNotEmpty()) into.slotHist[boss] = m
+            }
+        }
+        o.optJSONObject("pred80")?.let { into.pred80Hit = it.optInt("hit", 0); into.pred80Miss = it.optInt("miss", 0) }
     }
 
-    /** 연결을 끊고 앱 안의 PC 통계 사본도 지운다 — 확률은 다시 앱 기록만으로 계산한다 */
-    fun unlink(ctx: Context) {
-        val app = ctx.applicationContext
+    /** boss_mode_stats.json 모양의 글자를 읽는다. 태초·침공 칸이 하나도 없으면 null */
+    fun parse(text: String): ModeStats? = try {
+        val root = JSONObject(text)
+        if (root.optJSONObject("normal") == null && root.optJSONObject("invasion") == null) null
+        else ModeStats().also {
+            parseBlock(root.optJSONObject("normal"), it.normal)
+            parseBlock(root.optJSONObject("invasion"), it.invasion)
+        }
+    } catch (e: Exception) {
+        Log.w(TAG, "통계 해석 실패", e); null
+    }
+
+    // ── 내 통계 (이 기기가 직접 쌓은 것) ─────────────────────────────
+
+    private fun ownFile(ctx: Context) = File(ctx.filesDir, OWN_FILE)
+
+    private fun loadOwn(ctx: Context): ModeStats {
+        own?.let { return it }
+        val s = try {
+            val f = ownFile(ctx)
+            if (f.exists()) parse(f.readText(Charsets.UTF_8)) ?: ModeStats() else ModeStats()
+        } catch (e: Exception) { ModeStats() }
+        own = s
+        return s
+    }
+
+    private fun saveOwn(ctx: Context) {
         try {
-            val u = Prefs.statsUri(app)
-            if (u.isNotBlank()) {
-                try {
-                    app.contentResolver.releasePersistableUriPermission(
-                        Uri.parse(u), Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                } catch (_: Exception) {}
-            }
-        } catch (_: Exception) {}
-        Prefs.setStatsUri(app, "")
-        Prefs.setStatsLinkedAt(app, "")
-        snapFile(app).delete()
-        cache = null; cacheStamp = -1L; lastError = ""; lastOkMs = 0L
+            val f = ownFile(ctx)
+            val tmp = File(ctx.filesDir, "$OWN_FILE.tmp")
+            tmp.writeText(toJson(loadOwn(ctx)), Charsets.UTF_8)
+            if (f.exists()) f.delete()
+            tmp.renameTo(f)
+        } catch (e: Exception) {
+            Log.w(TAG, "내 통계 저장 실패", e)
+        }
+        ownVersion++
     }
 
-    /**
-     * 연결된 파일을 다시 읽어 사본을 최신으로 만든다. (파일 읽기가 있어 화면 스레드 밖에서 부른다)
-     * 연결이 없거나 방금 읽었으면(3초 안) 아무것도 하지 않는다.
-     * 읽지 못하면 마지막으로 읽은 사본을 그대로 쓴다.
-     * @return 안내 글 (연결이 없으면 빈 글)
-     */
-    fun refresh(ctx: Context, force: Boolean = false): String {
-        val app = ctx.applicationContext
-        val u = Prefs.statsUri(app)
-        if (u.isBlank()) return ""
-        val now = System.currentTimeMillis()
-        if (!force && now - lastTryMs < MIN_GAP_MS) return ""
-        lastTryMs = now
-        return try {
-            val text = readUri(app, Uri.parse(u))
-            val s = parse(text) ?: throw IllegalStateException("침공 통계가 없는 파일입니다")
-            val old = snapFile(app)
-            val same = old.exists() && old.length() == text.toByteArray(Charsets.UTF_8).size.toLong() &&
-                    old.readText(Charsets.UTF_8) == text
-            if (!same) storeSnapshot(app, text)
-            lastOkMs = now; lastError = ""
-            if (same) "✅ PC 통계는 이미 최신입니다 — 침공 ${s.games}판"
-            else "🔄 PC 통계를 새로 읽었습니다 — 침공 ${s.games}판 (80라운드까지 간 판 ${s.reachedSlot(8)}판)"
-        } catch (e: SecurityException) {
-            lastError = "읽기 권한이 사라졌습니다 — 다시 연결해 주세요"
-            "⚠️ PC 통계 $lastError (마지막으로 읽은 통계를 씁니다)"
-        } catch (e: Exception) {
-            lastError = e.message ?: "읽기 실패"
-            "⚠️ PC 통계 파일을 읽지 못했습니다: $lastError (마지막으로 읽은 통계를 씁니다)"
+    /** 보스가 자동 인식됐을 때 (PC판 record_boss_appearance) */
+    fun addAppearance(ctx: Context, invasion: Boolean, name: String, slot: Int?, mainSlot: Int?) {
+        synchronized(lock) {
+            loadOwn(ctx).block(invasion).addAppearance(name, slot, mainSlot, +1)
+            saveOwn(ctx)
         }
     }
 
-    /** 화면 스레드를 막지 않게 뒤에서 새로 읽는다 (결과 글은 cb 로, 화면 스레드가 아닐 수 있음) */
-    fun refreshAsync(ctx: Context, force: Boolean = false, cb: ((String) -> Unit)? = null) {
-        if (!linked(ctx)) { cb?.invoke(""); return }
-        val app = ctx.applicationContext
-        Thread {
-            val msg = try { refresh(app, force) } catch (e: Exception) { "" }
-            cb?.invoke(msg)
-        }.start()
+    /** 되돌리기·오인식 신고로 지울 때 — 기록했던 값을 그대로 되돌린다 */
+    fun revertAppearance(ctx: Context, invasion: Boolean, name: String, slot: Int?, mainSlot: Int?) {
+        synchronized(lock) {
+            loadOwn(ctx).block(invasion).addAppearance(name, slot, mainSlot, -1)
+            saveOwn(ctx)
+        }
     }
 
-    // ── 앱에서 직접 쌓은 판 ─────────────────────────────────────────
+    /** 한 판이 끝났을 때 (PC판 record_game_played) */
+    fun addGame(ctx: Context, invasion: Boolean, depth: Int, mainDepth: Int) {
+        synchronized(lock) {
+            loadOwn(ctx).block(invasion).addGame(depth, mainDepth)
+            saveOwn(ctx)
+        }
+    }
 
-    private fun key(g: GameRecord) = g.t + "|" + g.main.joinToString(",")
+    /** 깃허브에 올릴 내 통계 글자 (아직 아무것도 안 쌓았으면 null) */
+    fun ownBytes(ctx: Context): ByteArray? = synchronized(lock) {
+        val s = loadOwn(ctx)
+        if (s.isEmpty()) null else toJson(s).toByteArray(Charsets.UTF_8)
+    }
 
-    /** PC에서 가져온 기록 파일의 판들을 '이미 PC 숫자에 들어 있는 판'으로 표시한다 */
-    fun markImported(ctx: Context, games: Collection<GameRecord>) {
-        if (games.isEmpty()) return
+    // ── 다른 기기 통계 (깃허브에서 받아 둔 것) ───────────────────────
+
+    private fun remoteDir(ctx: Context) = File(ctx.filesDir, REMOTE_DIR).also { it.mkdirs() }
+
+    fun remoteFile(ctx: Context, name: String) = File(remoteDir(ctx), name)
+
+    fun saveRemote(ctx: Context, name: String, bytes: ByteArray) {
         try {
-            val f = File(ctx.filesDir, IMPORTED_FILE)
-            f.appendText(games.joinToString("") { key(it) + "\n" }, Charsets.UTF_8)
+            val f = remoteFile(ctx, name)
+            val tmp = File(remoteDir(ctx), "$name.tmp")
+            tmp.writeBytes(bytes)
+            if (f.exists()) f.delete()
+            tmp.renameTo(f)
         } catch (e: Exception) {
-            Log.w(TAG, "가져온 기록 표시 실패", e)
+            Log.w(TAG, "받은 통계 저장 실패", e)
         }
     }
 
-    private fun importedKeys(ctx: Context): Set<String> = try {
-        val f = File(ctx.filesDir, IMPORTED_FILE)
-        if (f.exists()) f.readLines(Charsets.UTF_8).toHashSet() else emptySet()
-    } catch (_: Exception) { emptySet() }
+    /** 받아 둔 다른 기기 통계 파일 이름들 (mode_pc.json 처럼) */
+    fun remoteNames(ctx: Context): List<String> =
+        (remoteDir(ctx).listFiles() ?: emptyArray())
+            .map { it.name }.filter { it.startsWith("mode_") && it.endsWith(".json") }.sorted()
 
-    /**
-     * PC 숫자 위에 더할 '앱에서 직접 쌓은 판' —
-     * 연결한 시각 이후에 기록됐고, PC 기록 파일에서 가져온 판이 아닌 것만.
-     */
-    fun localGames(ctx: Context, games: List<GameRecord>): List<GameRecord> {
-        val since = Prefs.statsLinkedAt(ctx)
-        val imported = importedKeys(ctx)
-        return games.filter { (since.isBlank() || it.t >= since) && key(it) !in imported }
-    }
+    /** 'mode_pc.json' → 'pc' */
+    fun sourceOf(name: String): String = name.removePrefix("mode_").removeSuffix(".json")
 
-    // ── 화면 표시용 ───────────────────────────────────────────────
+    // ── 합산 ─────────────────────────────────────────────────────
 
-    fun statusLine(ctx: Context, allGames: List<GameRecord>): String {
-        val s = snapshot(ctx)
-        if (!linked(ctx) && s == null) {
-            return "PC 통계: 연결 안 됨 — 남은 보스 확률은 앱에 쌓인 기록 ${allGames.size}판으로만 계산합니다."
+    /** 내 통계 + 받아 둔 다른 기기 통계를 더한 것. (바뀌지 않았으면 이전 계산을 그대로 돌려준다) */
+    fun merged(ctx: Context): ModeStats {
+        val files = remoteNames(ctx).map { remoteFile(ctx, it) }
+        val stamp = ownVersion.toString() + "|" +
+                files.joinToString(",") { "${it.name}:${it.lastModified()}:${it.length()}" }
+        mergedCache?.let { if (stamp == mergedStamp) return it }
+        val total = ModeStats()
+        synchronized(lock) { total.mergeFrom(loadOwn(ctx)) }
+        for (f in files) {
+            try {
+                parse(f.readText(Charsets.UTF_8))?.let { total.mergeFrom(it) }
+            } catch (e: Exception) {
+                Log.w(TAG, "받은 통계 읽기 실패: ${f.name}", e)
+            }
         }
-        val sb = StringBuilder()
-        if (s != null) {
-            sb.append("🔗 PC 통계 연결됨 — 침공 ${s.games}판 (80라운드까지 간 판 ${s.reachedSlot(8)}판)")
-            sb.append("\n연결한 뒤 앱에서 직접 쌓은 판 ${localGames(ctx, allGames).size}판을 더해서 계산합니다.")
-        } else {
-            sb.append("⚠️ PC 통계 파일이 연결돼 있지만 아직 읽은 통계가 없습니다.")
-        }
-        if (lastError.isNotEmpty()) sb.append("\n⚠️ ").append(lastError).append(" — 마지막으로 읽은 통계를 씁니다.")
-        else if (lastOkMs > 0) sb.append("\n마지막으로 읽은 시각 ")
-            .append(SimpleDateFormat("HH:mm:ss", Locale.KOREA).format(Date(lastOkMs)))
-        return sb.toString()
+        mergedCache = total; mergedStamp = stamp
+        return total
     }
 }

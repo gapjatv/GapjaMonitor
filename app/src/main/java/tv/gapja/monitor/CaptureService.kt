@@ -122,8 +122,9 @@ class CaptureService : Service() {
         templates = TemplateStore(this)
         seqRepo = SeqRepo(this)
         seq = seqRepo.load()
-        StatsRepo.refreshAsync(this)   // v4.0: 연결해 둔 PC 통계가 있으면 최신으로
         speaker = Speaker(this)
+        StatsSync.syncAsync(this, force = true)   // v4.2: 켜자마자 PC·폰·뮤뮤 통계 맞추기
+        handlerOn().postDelayed(syncTick, SYNC_TICK_MS)
         // startForeground 는 onStartCommand 에서 방식(화면 공유 / 접근성)에 맞는 종류로 부른다
         // 메인 화면을 거치지 않고(게임 위 [시작]) 켜질 수도 있으니 여기서도 OpenCV 를 불러 둔다
         try { org.opencv.android.OpenCVLoader.initLocal() } catch (_: Throwable) {}
@@ -1056,6 +1057,7 @@ class CaptureService : Service() {
         val mode = session.mode
         val shot = lastShots.remove(name)
         session.undoLast(System.currentTimeMillis(), MISFIRE_COOLDOWN_SEC)
+        revertOwnAppearance(name)
         streak.remove(name)
         remainSeq++
         Bus.onState(session, seq)
@@ -1101,6 +1103,7 @@ class CaptureService : Service() {
             else -> "${session.mainCount() * 10}라운드"
         }
         Bus.log("🎯 [$tag] $name 인식 (정확도 ${pct(score)})")
+        if (auto) recordOwnAppearance(name)   // v4.2: 자동 인식만 내 통계에 쌓는다 (PC판과 같음)
         Bus.onState(session, seq)
         speaker.sayBoss(name)
         scheduleWarning(name, session.mode)
@@ -1171,6 +1174,38 @@ class CaptureService : Service() {
     /** 예약된 안내를 구분하는 번호 — 되돌리기·재예약 때 올려서 먼저 걸어 둔 안내를 취소한다 */
     private var remainSeq = 0
 
+    // ── 통계 자동 동기화 (v4.2) ──
+    /** 감시 중에는 3분마다 PC·폰·뮤뮤 통계를 맞춘다 */
+    private val SYNC_TICK_MS = 3 * 60_000L
+    private val syncTick = object : Runnable {
+        override fun run() {
+            StatsSync.syncAsync(this@CaptureService)
+            handlerOn().postDelayed(this, SYNC_TICK_MS)
+        }
+    }
+
+    /** 내가 직접 쌓은 통계에 더한 기록 — 되돌리기 때 그대로 빼기 위해 남겨 둔다 */
+    private class Rec(val inv: Boolean, val name: String, val slot: Int, val mainSlot: Int?)
+    private val recLog = ArrayList<Rec>()
+
+    /** 자동 인식된 보스를 내 통계에 더한다 (PC판 record_boss_appearance 와 같은 기준) */
+    private fun recordOwnAppearance(name: String) {
+        val inv = session.mode == GameMode.INVASION
+        val slot = session.activationOrder.size
+        val mainSlot = if (BossCatalog.isSpecial(name)) null
+        else session.activationOrder.count { !BossCatalog.isSpecial(it) }
+        StatsRepo.addAppearance(this, inv, name, slot, mainSlot)
+        recLog.add(Rec(inv, name, slot, mainSlot))
+    }
+
+    /** 되돌리기·오인식 신고로 지운 보스를 내 통계에서도 뺀다 */
+    private fun revertOwnAppearance(name: String) {
+        val i = recLog.indexOfLast { it.name == name }
+        if (i < 0) return
+        val r = recLog.removeAt(i)
+        StatsRepo.revertAppearance(this, r.inv, r.name, r.slot, r.mainSlot)
+    }
+
     private val NORMAL80_DELAY_MS = 5000L
     private val NORMAL80_SHOW_MS = 3000L
 
@@ -1182,8 +1217,8 @@ class CaptureService : Service() {
         val gen = gameGen
         val mine = ++remainSeq
         val delayMs = Prefs.remainDelaySec(this) * 1000L
-        // v4.0: 연결해 둔 PC 통계 파일을 뒤에서 최신으로 다시 읽는다 (알려 주기 전 대기 시간 동안 끝난다)
-        StatsRepo.refreshAsync(this)
+        // v4.2: 알려 주기 전 대기 시간 동안 PC·폰·뮤뮤 통계를 최신으로 맞춘다
+        StatsSync.syncAsync(this, minGapMs = 5000L)
         Bus.log("⏳ [80R 예상보스] 남은 후보 ${rem.size}마리(${rem.joinToString(", ")}) — " +
                 "${delayMs / 1000}초 뒤에 알려 줍니다.")
         handlerOn().postDelayed({
@@ -1194,13 +1229,12 @@ class CaptureService : Service() {
             // v3.8: 누적 기록(과거 판들)으로 남은 후보끼리의 확률을 계산한다 — 이름은 확률 높은 순으로 읽고,
             //       가장 높은 보스와 확률도 함께 알려 준다. (기록이 없으면 이름만)
             val slot = session.mainCount() + 1
-            // v4.0: PC 통계가 연결돼 있으면 그 숫자 위에 '연결 뒤 앱에서 직접 쌓은 판'을 더한다
-            val pc = StatsRepo.snapshot(this)
-            val own = if (pc != null) StatsRepo.localGames(this, seq.games) else seq.games
-            val chances = Predictor.remainingChances(now, own, slot, pc)
+            // v4.2: PC·폰·뮤뮤가 쌓은 통계를 합친 침공 통계로 계산한다 (앱이 직접 쌓은 판도 들어 있다)
+            val inv = StatsRepo.merged(this).invasion
+            val chances = Predictor.remainingChances(now, seq.games, slot, inv)
             Bus.log("🔮 [80R 예상보스] 남은 후보: ${now.joinToString(", ")}")
             Bus.log("📊 [80R 확률] " +
-                    (if (pc != null) "PC 통계 침공 ${pc.games}판 + 앱 ${own.size}판 기준 — "
+                    (if (chances.basis == Predictor.BASIS_STATS) "합산 통계 침공 ${inv.games}판 기준 — "
                     else "누적 ${seq.games.size}판 기준 — ") + Predictor.chanceLog(chances))
             Bus.showRemaining(now, Prefs.remainShowSec(this) * 1000L)
             speaker.say(Predictor.remainingSpeechWithChances(chances))
@@ -1243,6 +1277,7 @@ class CaptureService : Service() {
             Bus.log("↩️ 되돌릴 보스가 없습니다."); return
         }
         streak.remove(name)
+        revertOwnAppearance(name)
         remainSeq++   // 예약돼 있던 남은 보스 안내 취소
         Bus.log("↩️ [되돌리기] '$name' 을 목록에서 제거했습니다. " +
                 "(5초 동안 다시 인식하지 않습니다)")
@@ -1318,10 +1353,17 @@ class CaptureService : Service() {
 
     /** 판이 끝났을 때 — 순서를 기록하고 초기화한다 */
     private fun endGame() {
+        // v4.2: 자동 인식이 있었던 판은 내 통계의 판수·진행 깊이에 더한다 (PC판 record_game_played 와 같은 기준)
+        if (session.autoRecognized.isNotEmpty() && session.activationOrder.isNotEmpty()) {
+            val order = session.activationOrder
+            StatsRepo.addGame(this, session.mode == GameMode.INVASION,
+                order.size, order.count { !BossCatalog.isSpecial(it) })
+        }
+        recLog.clear()
         if (session.shouldRecord()) {
             val ts = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.KOREA).format(Date())
-            if (seq.add(session.toRecord(ts))) {
-                seqRepo.save(seq)
+            if (seqRepo.addGame(session.toRecord(ts))) {
+                seq = seqRepo.load()
                 val r = seq.games.last()
                 Bus.log("🗂 [시퀀스 기록] 이번 판 순서를 저장했습니다. " +
                         "(메인 ${r.main.size}마리 / 특수 ${r.special.size}마리, " +
@@ -1329,6 +1371,7 @@ class CaptureService : Service() {
             }
         }
         session.reset()
+        StatsSync.syncAsync(this, force = true)   // v4.2: 한 판이 끝났으니 내 통계를 올리고 다른 기기 통계를 받는다
         streak.clear()
         lastShots.clear()
         // 진행 중이던 경보 타이머·대기 중인 안내도 함께 비운다 (PC reset_game 과 같다)
@@ -1412,6 +1455,7 @@ class CaptureService : Service() {
         if (instance === this) instance = null
         pendingSnap?.let { cb -> pendingSnap = null; cb(null) }
         running = false
+        try { handler?.removeCallbacks(syncTick) } catch (_: Exception) {}
         try { speaker.release() } catch (_: Exception) {}
         try { thread?.quitSafely() } catch (_: Exception) {}
         super.onDestroy()
@@ -1527,6 +1571,12 @@ class CaptureService : Service() {
 
         /** 서비스가 살아 있는지 */
         fun isAlive(): Boolean = instance != null
+
+        /** v4.2: 동기화로 시퀀스 기록이 늘었으면 켜져 있는 감시가 새 기록을 쓰도록 다시 읽는다 */
+        fun reloadSeqIfAlive() {
+            val s = instance ?: return
+            try { s.seq = s.seqRepo.load() } catch (_: Exception) {}
+        }
 
         fun requestSnapshot(cb: (Bitmap?) -> Unit) {
             val s = instance

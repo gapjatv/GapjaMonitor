@@ -53,7 +53,8 @@ class GitHubActivity : AppCompatActivity() {
         col.addView(body("등록한 인식 사진(보스마다 기본 1장 + 보조 1장)을 깃허브 사진 저장소 " +
                 "(${GitHubSync.REPO}) 의 '${GitHubSync.folder()}' 폴더에 자동으로 올립니다. " +
                 "사진을 지우면 깃허브에서도 지웁니다. 앱을 새로 빌드할 때 이 사진들이 자동으로 앱 기본 사진이 됩니다.\n" +
-                "열쇠는 이 기기 안에만 저장됩니다. 열쇠가 없으면 아무것도 올리지 않습니다."))
+                "열쇠는 이 기기 안에만 저장됩니다. 열쇠가 없으면 아무것도 올리지 않습니다.\n" +
+                "(v4.2) 같은 열쇠로 보스 통계(PC·폰·뮤뮤)도 같은 저장소의 stats 폴더에 자동으로 맞춥니다."))
 
         statusView = TextView(this).apply {
             setTextColor(Color.WHITE); textSize = 13f

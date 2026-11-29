@@ -178,7 +178,7 @@ object Predictor {
     data class ChanceResult(val list: List<BossChance>, val basis: String, val hasData: Boolean)
 
     const val BASIS_SLOT = "라운드별 기록"
-    const val BASIS_SLOT_PC = "PC 통계 라운드별 기록 + 앱 기록"
+    const val BASIS_STATS = "합산 통계(PC·폰·뮤뮤)의 라운드별 기록"
     const val BASIS_OVERALL = "전체 등장 확률"
     const val BASIS_NONE = "기록 없음(똑같이 나눔)"
 
@@ -194,27 +194,27 @@ object Predictor {
      * @param cands 남은 후보
      * @param games 누적 기록(침공 판들)
      * @param slot 다음에 나올 메인보스 순번 (70R 보스가 나온 직후면 8 = 80라운드)
-     * @param pc (v4.0) PC판 누적 통계 — 있으면 ①의 숫자에 PC의 라운드별 횟수를 더한다.
-     *           이때 games 는 PC 숫자에 아직 들어 있지 않은 '앱에서 직접 쌓은 판'만 넘긴다.
+     * @param stats (v4.2) PC·폰·뮤뮤가 쌓은 숫자를 합친 침공 통계 — 있고 이 자리의 기록이 있으면 ①을 이 통계로 계산한다.
+     *              (앱이 직접 쌓은 판도 이 통계에 이미 들어 있다. 없으면 games 로 계산한다)
      */
     fun remainingChances(
-        cands: List<String>, games: List<GameRecord>, slot: Int, pc: PcModeStats? = null
+        cands: List<String>, games: List<GameRecord>, slot: Int, stats: ModeBlock? = null
     ): ChanceResult {
         if (cands.isEmpty()) return ChanceResult(emptyList(), "후보 없음", false)
         val idx = slot - 1
 
-        // ① 라운드별 기록 (PC 통계가 있으면 그 횟수를 더한다)
-        val bySlot = HashMap<String, Double>()
-        var pcSum = 0.0
-        for (n in cands) {
-            val own = if (idx < 0) 0.0
-            else games.count { it.main.size > idx && it.main[idx] == n }.toDouble()
-            val fromPc = if (pc == null || idx < 0) 0.0 else pc.slotCount(n, slot).toDouble()
-            pcSum += fromPc
-            bySlot[n] = own + fromPc
+        // ① 라운드별 기록 — 합산 통계가 있으면 그것으로
+        if (stats != null && idx >= 0) {
+            val w = HashMap<String, Double>()
+            for (n in cands) w[n] = stats.slotCount(n, slot).toDouble()
+            if (w.values.sum() > 0.0) return normalized(cands, w, BASIS_STATS, true)
         }
-        if (bySlot.values.sum() > 0.0)
-            return normalized(cands, bySlot, if (pcSum > 0.0) BASIS_SLOT_PC else BASIS_SLOT, true)
+        val bySlot = HashMap<String, Double>()
+        for (n in cands) {
+            bySlot[n] = if (idx < 0) 0.0
+            else games.count { it.main.size > idx && it.main[idx] == n }.toDouble()
+        }
+        if (bySlot.values.sum() > 0.0) return normalized(cands, bySlot, BASIS_SLOT, true)
 
         // ② 전체 등장 확률 — 그 보스의 평균 등장 순번까지 진행된 판만 분모로 쓴다 (짧게 끝난 판은 빠짐)
         val overall = HashMap<String, Double>()
