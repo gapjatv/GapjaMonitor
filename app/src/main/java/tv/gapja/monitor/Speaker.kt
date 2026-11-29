@@ -43,22 +43,52 @@ class Speaker(private val ctx: Context) {
         File(ctx.filesDir, "voices").apply { mkdirs() }
     }
 
+    /** 기본 엔진으로 준비에 실패했을 때 구글 엔진으로 한 번 더 시도했는지 (v3.9) */
+    private var triedGoogle = false
+
     init {
+        createTts(null)
+    }
+
+    /**
+     * 내장 TTS 를 만든다. engine 이 null 이면 기기 기본 엔진, 아니면 그 엔진.
+     * v3.9: 기본 엔진으로 실패하면 구글 엔진(com.google.android.tts)으로 한 번 더 시도하고,
+     *       실패 원인(상태 코드)과 찾은 엔진 목록을 로그에 남긴다.
+     */
+    private fun createTts(engine: String?) {
         try {
-            tts = TextToSpeech(ctx) { status ->
-                ready = status == TextToSpeech.SUCCESS
-                if (ready) {
+            val onInit = TextToSpeech.OnInitListener { status ->
+                if (status == TextToSpeech.SUCCESS) {
+                    ready = true
                     // 내장 TTS 도 미디어 볼륨을 따르게 한다
                     try { tts?.setAudioAttributes(MEDIA_ATTRS) } catch (_: Exception) {}
-                    tts?.language = Locale.KOREA
+                    val r = try { tts?.setLanguage(Locale.KOREA) } catch (_: Exception) { null }
+                    if (r == TextToSpeech.LANG_MISSING_DATA || r == TextToSpeech.LANG_NOT_SUPPORTED) {
+                        Bus.log("⚠️ 내장 TTS 는 켜졌지만 한국어 음성 데이터가 없습니다. " +
+                                "음성 엔진 설정에서 한국어 음성을 받아 주세요. (지금은 다른 언어 음성으로 읽을 수 있습니다)")
+                    }
                     tts?.setSpeechRate(Prefs.speechRate(ctx))
+                    Log.i(TAG, "TTS 준비됨 (엔진=${tts?.defaultEngine})")
+                    Bus.log("🔈 내장 TTS 준비됨 (엔진: ${tts?.defaultEngine ?: "?"})")
                 } else {
-                    Log.w(TAG, "TTS 준비 실패 (status=$status)")
-                    Bus.log("⚠️ 내장 TTS를 쓸 수 없습니다. 설정 → 언어에서 한국어 음성을 받아 주세요.")
+                    ready = false
+                    Log.w(TAG, "TTS 준비 실패 (status=$status, engine=${engine ?: "기본"})")
+                    if (engine == null && !triedGoogle) {
+                        // 기본 엔진이 안 되면 구글 엔진을 직접 지정해서 다시 시도
+                        triedGoogle = true
+                        try { tts?.shutdown() } catch (_: Exception) {}
+                        tts = null
+                        createTts(GOOGLE_TTS)
+                    } else {
+                        Bus.log("⚠️ 내장 TTS를 쓸 수 없습니다. (오류 코드 $status · 엔진: ${engine ?: "기본"}) " +
+                                "설정 → 언어에서 한국어 음성을 받아 주세요.")
+                    }
                 }
             }
+            tts = if (engine == null) TextToSpeech(ctx, onInit) else TextToSpeech(ctx, onInit, engine)
         } catch (e: Exception) {
             Log.w(TAG, "TTS 생성 실패", e)
+            Bus.log("⚠️ 내장 TTS를 만들지 못했습니다: ${e.javaClass.simpleName}")
         }
     }
 
@@ -230,6 +260,9 @@ class Speaker(private val ctx: Context) {
 
     companion object {
         private const val TAG = "Speaker"
+
+        /** 구글 음성 엔진 패키지 (Speech Recognition & Synthesis) */
+        private const val GOOGLE_TTS = "com.google.android.tts"
 
         /** 미디어 볼륨을 따르는 소리 설정 (MP3·TTS 공통) */
         private val MEDIA_ATTRS: AudioAttributes = AudioAttributes.Builder()

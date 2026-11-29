@@ -25,6 +25,14 @@
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
         </intent>
+        <!--
+            v3.9: 내장 TTS(음성 엔진)를 쓰려면 꼭 필요하다.
+            안드로이드 11 부터는 이 선언이 없으면 앱이 설치된 음성 엔진을 찾지 못해
+            "내장 TTS를 쓸 수 없습니다" 가 뜬다 (뮤뮤에 구글 음성 엔진을 깔아도 안 되던 원인).
+        -->
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
     </queries>
 
     <application
