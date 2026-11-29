@@ -220,6 +220,28 @@ class MainActivity : AppCompatActivity() {
         refresh()
     }
 
+    /** 파일을 고르되, 앱을 껐다 켜도 계속 읽을 수 있게 '계속 읽기 권한'을 함께 요청하는 선택 창 */
+    private class OpenPersistable : ActivityResultContracts.OpenDocument() {
+        override fun createIntent(context: android.content.Context, input: Array<String>): Intent =
+            super.createIntent(context, input).addFlags(
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+    }
+
+    /** v4.0: PC 통계(boss_mode_stats.json) 연결 — 고른 파일을 읽어 두고 계속 연결한다 */
+    private val pickStatsJson = registerForActivityResult(OpenPersistable()) { uri ->
+        if (uri == null) return@registerForActivityResult
+        Thread {
+            val (ok, msg) = StatsRepo.link(this, uri)
+            runOnUiThread {
+                Bus.log(if (ok) "📊 $msg" else msg)
+                toast(if (ok) "PC 통계를 연결했습니다" else "연결하지 못했습니다 (로그 확인)")
+                refresh()
+            }
+        }.start()
+    }
+
+    private var statsInfoView: TextView? = null
+
     // ── 화면 ─────────────────────────────────────────────────────
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -824,6 +846,41 @@ class MainActivity : AppCompatActivity() {
             btn("📥 기록 가져오기", "#2980B9") { pickSeqJson.launch(arrayOf("application/json", "*/*")) },
             btn("📤 내보내기", "#16A085") { shareJson() }
         ))
+        // v4.0: PC판 누적 통계(boss_mode_stats.json) 연결 — 남은 보스 확률을 PC 통계 기준으로
+        col.addView(h("PC 통계 연결 (남은 보스 확률)"))
+        col.addView(body("PC 폴더의 boss_mode_stats.json 을 한 번 고르면 계속 연결해 둡니다. " +
+                "확률을 알려 주기 전마다 파일을 다시 읽어서, PC가 새로 저장했다면 최신 숫자로 바뀝니다. " +
+                "앱은 이 파일을 읽기만 하고 고치지 않습니다."))
+        statsInfoView = TextView(this).apply {
+            setTextColor(Color.WHITE); textSize = 12f
+            setLineSpacing(0f, 1.2f)
+            setPadding(0, dp(6), 0, dp(2))
+        }
+        col.addView(statsInfoView)
+        col.addView(row(
+            btn("🔗 PC 통계 연결", "#8E44AD") { pickStatsJson.launch(arrayOf("application/json", "*/*")) },
+            btn("🔄 지금 다시 읽기", "#16A085") {
+                if (!StatsRepo.linked(this)) toast("연결된 PC 통계가 없습니다")
+                else StatsRepo.refreshAsync(this, true) { msg ->
+                    runOnUiThread { if (msg.isNotEmpty()) Bus.log("📊 $msg"); toast("다시 읽었습니다"); refresh() }
+                }
+            }
+        ))
+        col.addView(btn("연결 끊기 (PC 통계 지우기)", "#7F8C8D") {
+            if (!StatsRepo.linked(this) && StatsRepo.snapshot(this) == null) {
+                toast("연결된 PC 통계가 없습니다")
+            } else {
+                androidx.appcompat.app.AlertDialog.Builder(this)
+                    .setTitle("PC 통계 연결을 끊을까요?")
+                    .setMessage("앱 안에 보관한 PC 통계 사본을 지우고, 확률을 다시 앱에 쌓인 기록만으로 계산합니다. " +
+                            "PC 쪽 파일은 그대로입니다.")
+                    .setPositiveButton("끊기") { _, _ ->
+                        StatsRepo.unlink(this); Bus.log("📊 PC 통계 연결을 끊었습니다."); refresh()
+                    }
+                    .setNegativeButton("취소", null)
+                    .show()
+            }
+        })
 
         // 맨 아래 작은 글자 — 눌러야만 깃허브 자동 저장 화면(열쇠 넣는 곳)이 열린다 (v2.9)
         col.addView(TextView(this).apply {
@@ -1067,6 +1124,7 @@ class MainActivity : AppCompatActivity() {
         Bus.boss80R?.let { sb.append("\n🎯 80R 특수 확정: $it") }
         Bus.predicted?.let { sb.append("\n🔮 80R 예상: $it (${Bus.predictedConf.toInt()}%)") }
         statusView.text = sb.toString()
+        statsInfoView?.text = StatsRepo.statusLine(this, seqRepo.load().games)
 
         if (logView.text.isEmpty() && Bus.logs.isNotEmpty()) {
             logView.text = Bus.logs.joinToString("\n")
@@ -1099,6 +1157,8 @@ class MainActivity : AppCompatActivity() {
         Bus.addChangeListener(changeListener)
         Bus.recordedGames = seqRepo.load().games.size
         refresh()
+        // v4.0: 연결해 둔 PC 통계를 뒤에서 최신으로 다시 읽고, 읽은 뒤 화면 글을 갱신한다
+        StatsRepo.refreshAsync(this) { runOnUiThread { refresh() } }
         // 인터넷이 끊겨서 못 올린 사진이 있으면 다시 올린다
         GitHubSync.flush(this)
         // 새 버전이 나왔는지 확인한다 (10분에 한 번)

@@ -3,6 +3,7 @@ package tv.gapja.monitor
 import android.content.Context
 import android.net.Uri
 import android.util.Log
+import tv.gapja.monitor.core.GameRecord
 import tv.gapja.monitor.core.SeqJson
 import tv.gapja.monitor.core.SeqStore
 import java.io.File
@@ -51,11 +52,16 @@ class SeqRepo(private val ctx: Context) {
             val incoming = SeqJson.parse(text)
             val seen = into.games.map { it.t + "|" + it.main.joinToString(",") }.toHashSet()
             var n = 0
+            val added = ArrayList<GameRecord>()
             for (g in incoming.games) {
                 val key = g.t + "|" + g.main.joinToString(",")
-                if (seen.add(key) && into.add(g)) n++
+                if (seen.add(key) && into.add(g)) { n++; added.add(g) }
             }
-            if (n > 0) save(into)
+            if (n > 0) {
+                save(into)
+                // v4.0: PC 통계(boss_mode_stats.json)에 이미 들어 있는 판을 확률에서 또 세지 않도록 표시한다
+                StatsRepo.markImported(ctx, added)
+            }
             n
         } catch (e: Exception) {
             Log.w(TAG, "가져오기 실패", e); 0

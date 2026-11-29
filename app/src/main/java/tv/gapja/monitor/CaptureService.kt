@@ -122,6 +122,7 @@ class CaptureService : Service() {
         templates = TemplateStore(this)
         seqRepo = SeqRepo(this)
         seq = seqRepo.load()
+        StatsRepo.refreshAsync(this)   // v4.0: 연결해 둔 PC 통계가 있으면 최신으로
         speaker = Speaker(this)
         // startForeground 는 onStartCommand 에서 방식(화면 공유 / 접근성)에 맞는 종류로 부른다
         // 메인 화면을 거치지 않고(게임 위 [시작]) 켜질 수도 있으니 여기서도 OpenCV 를 불러 둔다
@@ -1152,6 +1153,8 @@ class CaptureService : Service() {
         val gen = gameGen
         val mine = ++remainSeq
         val delayMs = Prefs.remainDelaySec(this) * 1000L
+        // v4.0: 연결해 둔 PC 통계 파일을 뒤에서 최신으로 다시 읽는다 (알려 주기 전 대기 시간 동안 끝난다)
+        StatsRepo.refreshAsync(this)
         Bus.log("⏳ [80R 예상보스] 남은 후보 ${rem.size}마리(${rem.joinToString(", ")}) — " +
                 "${delayMs / 1000}초 뒤에 알려 줍니다.")
         handlerOn().postDelayed({
@@ -1162,9 +1165,14 @@ class CaptureService : Service() {
             // v3.8: 누적 기록(과거 판들)으로 남은 후보끼리의 확률을 계산한다 — 이름은 확률 높은 순으로 읽고,
             //       가장 높은 보스와 확률도 함께 알려 준다. (기록이 없으면 이름만)
             val slot = session.mainCount() + 1
-            val chances = Predictor.remainingChances(now, seq.games, slot)
+            // v4.0: PC 통계가 연결돼 있으면 그 숫자 위에 '연결 뒤 앱에서 직접 쌓은 판'을 더한다
+            val pc = StatsRepo.snapshot(this)
+            val own = if (pc != null) StatsRepo.localGames(this, seq.games) else seq.games
+            val chances = Predictor.remainingChances(now, own, slot, pc)
             Bus.log("🔮 [80R 예상보스] 남은 후보: ${now.joinToString(", ")}")
-            Bus.log("📊 [80R 확률] 누적 ${seq.games.size}판 기준 — ${Predictor.chanceLog(chances)}")
+            Bus.log("📊 [80R 확률] " +
+                    (if (pc != null) "PC 통계 침공 ${pc.games}판 + 앱 ${own.size}판 기준 — "
+                    else "누적 ${seq.games.size}판 기준 — ") + Predictor.chanceLog(chances))
             Bus.showRemaining(now, Prefs.remainShowSec(this) * 1000L)
             speaker.say(Predictor.remainingSpeechWithChances(chances))
         }, delayMs)
