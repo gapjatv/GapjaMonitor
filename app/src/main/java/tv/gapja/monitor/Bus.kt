@@ -43,19 +43,37 @@ object Bus {
      * 남은 보스 예측 화면을 띄운다.
      * @param durationMs 이 시간 뒤 자동으로 닫는다. 0 이하면 80R 보스가 인식되거나 판이 끝날 때까지 계속 띄운다.
      */
-    fun showRemaining(list: List<String>, durationMs: Long) {
+    fun showRemaining(list: List<String>, durationMs: Long, sticky: Boolean = false) {
         main.post {
             remainingHide?.let { main.removeCallbacks(it) }
             remainingHide = null
+            remainingFading = false
+            remainingSticky = sticky
             remaining = list
             fireChange()
             if (durationMs > 0) {
-                val r = Runnable { remainingHide = null; remaining = emptyList(); fireChange() }
+                // v4.1: 시간이 되면 바로 끄지 않고 부드럽게 흐려진 뒤 닫는다
+                val finish = Runnable {
+                    remainingHide = null; remainingFading = false
+                    remaining = emptyList(); remainingSticky = false; fireChange()
+                }
+                val r = Runnable {
+                    remainingFading = true; remainingHide = finish; fireChange()
+                    main.postDelayed(finish, REMAIN_FADE_MS)
+                }
                 remainingHide = r
                 main.postDelayed(r, durationMs)
             }
         }
     }
+
+    /** 남은 보스 창이 사라지는 중인지 (화면이 이 값을 보고 흐려진다) */
+    @Volatile var remainingFading: Boolean = false
+
+    /** 태초 80R 안내처럼 '침공 후보 4마리' 기준으로 자동 닫지 않는 표시인지 */
+    @Volatile var remainingSticky: Boolean = false
+
+    const val REMAIN_FADE_MS = 700L
 
     /** 일시정지 중인지 (보스설정 메뉴 글자를 바꾼다) */
     @Volatile var paused: Boolean = false
@@ -155,7 +173,7 @@ object Bus {
             recordedGames = n
             if (order.isEmpty()) { predicted = null; predictedConf = 0.0 }
             // 판이 끝났거나, 남은 후보가 달라졌으면(80R 보스가 나옴 · 되돌리기) 예측 화면을 닫는다
-            if (remaining.isNotEmpty() &&
+            if (remaining.isNotEmpty() && !remainingSticky &&
                 remaining.toSet() != tv.gapja.monitor.core.Predictor.remainingMainCandidates(order).toSet()) {
                 remainingHide?.let { main.removeCallbacks(it) }
                 remainingHide = null

@@ -815,6 +815,12 @@ class MainActivity : AppCompatActivity() {
         col.addView(check("남은 보스 4마리 화면·음성 안내", Prefs.remainEnabled(this)) {
             Prefs.setRemainEnabled(this, it)
         })
+        col.addView(body("태초 모드: 30·60·80라운드에는 태초 전용 보스(나하투·반파이어·블랑카) 3마리가 돌아가며 나옵니다. " +
+                "2마리가 확인되면(60R 보스) 5초 뒤에 남은 1마리 사진을 같은 자리·크기로 3초 띄우고 " +
+                "\"블랑카 80확정 대비해주세요\" 처럼 읽어 줍니다. 사진은 서서히 사라집니다."))
+        col.addView(check("태초 80R 확정 화면·음성 안내", Prefs.normal80Enabled(this)) {
+            Prefs.setNormal80Enabled(this, it)
+        })
         col.addView(slider("70R 보스 인식 후 안내까지", 0, 30, Prefs.remainDelaySec(this), "초") {
             Prefs.setRemainDelaySec(this, it)
         })

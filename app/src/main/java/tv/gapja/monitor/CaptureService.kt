@@ -1133,8 +1133,34 @@ class CaptureService : Service() {
         if (!special && !invHidden) {
             checkSequenceMatch()
             checkRemainingFour()
+            checkNormal80R()
         }
         return true
+    }
+
+    /**
+     * 태초에서 태초 전용 보스(나하투·반파이어·블랑카) 2마리가 확인되면(= 60R 보스) 5초 뒤에
+     * 남은 1마리를 80R 보스로 확정해 사진(침공 4마리 창 자리·크기)을 3초 띄우고 음성으로 알려 준다. (v4.1, 판당 1회)
+     *   예) "블랑카 80확정 대비해주세요"
+     */
+    private fun checkNormal80R() {
+        if (session.mode != GameMode.NORMAL) return
+        if (!Prefs.normal80Enabled(this)) return
+        if (session.normal80Announced) return
+        val target = Predictor.normal80R(session.activationOrder, session.mainCount()) ?: return
+        session.normal80Announced = true
+        val gen = gameGen
+        val mine = ++remainSeq
+        Bus.log("⏳ [태초 80R] 태초 전용 보스 2마리가 확인되어 남은 1마리 '$target' 를 5초 뒤에 알려 줍니다.")
+        handlerOn().postDelayed({
+            // 그 사이 판이 끝났거나, 보스를 되돌렸거나, 80R 보스가 이미 인식됐으면 알리지 않는다
+            if (gen != gameGen || mine != remainSeq) return@postDelayed
+            if (session.isActive(target)) return@postDelayed
+            if (Predictor.normal80R(session.activationOrder, session.mainCount()) != target) return@postDelayed
+            Bus.log("🎯 [태초 80R 확정] 80라운드 보스는 '$target' 입니다.")
+            Bus.showRemaining(listOf(target), NORMAL80_SHOW_MS, sticky = true)
+            speaker.say("$target 80확정 대비해주세요")
+        }, NORMAL80_DELAY_MS)
     }
 
     /**
@@ -1144,6 +1170,9 @@ class CaptureService : Service() {
      */
     /** 예약된 안내를 구분하는 번호 — 되돌리기·재예약 때 올려서 먼저 걸어 둔 안내를 취소한다 */
     private var remainSeq = 0
+
+    private val NORMAL80_DELAY_MS = 5000L
+    private val NORMAL80_SHOW_MS = 3000L
 
     private fun checkRemainingFour() {
         if (!Prefs.remainEnabled(this)) return

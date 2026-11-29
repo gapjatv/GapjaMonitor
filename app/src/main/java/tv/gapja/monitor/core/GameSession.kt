@@ -32,6 +32,9 @@ class GameSession(var mode: GameMode = GameMode.INVASION) {
     /** 남은 보스 4마리(80R 예상) 안내를 이미 했는지 (판당 1회) */
     var remainAnnounced: Boolean = false
 
+    /** 태초 80R 확정 안내를 이미 예약·진행했는지 (판당 1회, v4.1) */
+    var normal80Announced: Boolean = false
+
     /** 보스별 '되돌리기 쿨다운' 만료 시각(ms) — 방금 되돌린 보스를 다시 잡지 않게 */
     private val undoCooldown = HashMap<String, Long>()
 
@@ -76,6 +79,7 @@ class GameSession(var mode: GameMode = GameMode.INVASION) {
         undoCooldown[name] = nowMs + (cooldownSec * 1000).toLong()
         // 되돌리면 남은 후보 수가 달라지므로, 다시 4마리가 되면 새로 알려 준다
         remainAnnounced = false
+        normal80Announced = false
         // 특수보스를 되돌렸으면 80R 확정도 함께 취소한다
         if (BossCatalog.isSpecial(name)) {
             deduced80R = false
@@ -134,5 +138,6 @@ class GameSession(var mode: GameMode = GameMode.INVASION) {
         cond80R = null
         seqMatchAnnounced = false
         remainAnnounced = false
+        normal80Announced = false
     }
 }

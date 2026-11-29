@@ -136,6 +136,23 @@ object Predictor {
         return if (rem.size == REMAIN_ANNOUNCE_COUNT) rem else null
     }
 
+    /**
+     * 태초 80R 보스 확정 (v4.1) — 태초 전용 보스 3종(나하투·반파이어·블랑카) 중 2종이 인식됐으면 남은 1종.
+     *
+     * 30R · 60R · 80R 에 3종이 돌아가며 나오므로, 두 번째 보스(= 60R)가 나온 직후 마지막 1종이 80R 이다.
+     * 메인보스를 이미 8마리 이상 인식했다면 두 번째 보스가 80R 자신일 수 있어 알리지 않는다.
+     *
+     * @param activated 인식된 순서
+     * @param mainCount 지금까지 인식한 메인보스 마릿수
+     * @return 80R 로 확정된 보스 (아직 아니면 null)
+     */
+    fun normal80R(activated: Collection<String>, mainCount: Int): String? {
+        val seen = BossCatalog.NORMAL_ROUND_BOSSES.filter { it in activated }
+        if (seen.size != 2) return null
+        if (mainCount >= 8) return null
+        return BossCatalog.NORMAL_ROUND_BOSSES.firstOrNull { it !in seen }
+    }
+
     /** 이름 끝 글자에 받침이 있으면 "이", 없으면 "가" (한글이 아니면 "이") */
     fun iga(name: String): String {
         val c = name.trim().lastOrNull() ?: return "이"

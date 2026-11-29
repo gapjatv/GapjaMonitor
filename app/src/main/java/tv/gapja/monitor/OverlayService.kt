@@ -949,6 +949,9 @@ class OverlayService : Service() {
         box.addView(check("남은 보스 4마리 예측 (70R 보스 후 화면·음성)", { Prefs.remainEnabled(this) }) {
             Prefs.setRemainEnabled(this, it)
         })
+        box.addView(check("태초 80R 확정 안내 (60R 보스 5초 후 화면·음성)", { Prefs.normal80Enabled(this) }) {
+            Prefs.setNormal80Enabled(this, it)
+        })
 
         // [보스설정] 버튼 크기
         val btnLabel = label("")
@@ -1324,7 +1327,7 @@ class OverlayService : Service() {
         val a = Prefs.bossOpacity(this) / 100f
         // 흐려지는 중에는 애니메이션이 투명도를 맡는다
         if (!fadingPreview) strip?.let { if (it.alpha != a) it.alpha = a }
-        remain?.let { if (it.alpha != a) it.alpha = a }
+        remain?.let { if (!remainFadeRunning && it.alpha != a) it.alpha = a }
     }
 
     // ── 남은 보스 4마리 (80R 예상) 창 ───────────────────────────────
@@ -1343,7 +1346,10 @@ class OverlayService : Service() {
     private fun syncRemain() {
         val real = Bus.remaining
         // [음성만] 이면 사진은 띄우지 않는다 (음성은 CaptureService 가 그대로 읽어 준다)
-        val want = Prefs.remainEnabled(this) &&
+        // v4.1: 태초 80R 안내(sticky)는 자기 스위치를 따른다
+        val featureOn = if (Bus.remainingSticky && real.isNotEmpty()) Prefs.normal80Enabled(this)
+                else Prefs.remainEnabled(this)
+        val want = featureOn &&
                 ((real.isNotEmpty() && !Prefs.voiceOnly(this)) || editing)
         if (!want) { removeRemain(); return }
         val items = if (real.isNotEmpty()) real else remainSample()
@@ -1357,7 +1363,21 @@ class OverlayService : Service() {
         }
         if (created) applyBossOpacity()
         if (created && editing) restack()
+        // v4.1: 사라질 때 부드럽게 흐려진다 (조절 중에는 흐리지 않는다)
+        if (Bus.remainingFading && !editing) {
+            if (!remainFadeRunning) {
+                remainFadeRunning = true
+                v.animate().cancel()
+                v.animate().alpha(0f).setDuration(Bus.REMAIN_FADE_MS).start()
+            }
+        } else if (remainFadeRunning) {
+            remainFadeRunning = false
+            v.animate().cancel()
+            v.alpha = Prefs.bossOpacity(this) / 100f
+        }
     }
+
+    private var remainFadeRunning = false
 
     private fun remainFlags(): Int = if (editing) editFlags else normalFlags
 
@@ -1494,8 +1514,8 @@ class OverlayService : Service() {
 
     private fun removeRemain() {
         main.removeCallbacks(remainTick); rmTickPosted = false
-        remain?.let { try { wm?.removeView(it) } catch (_: Exception) {} }
-        remain = null; remainLp = null
+        remain?.let { it.animate().cancel(); try { wm?.removeView(it) } catch (_: Exception) {} }
+        remain = null; remainLp = null; remainFadeRunning = false
         remainShownItems = emptyList(); remainShownEditing = false
     }
 

@@ -233,6 +233,12 @@ object Prefs {
     fun setRemainEnabled(ctx: Context, on: Boolean) =
         sp(ctx).edit().putBoolean("remain_on", on).apply()
 
+    /** 태초에서 태초 전용 보스 2마리가 확인되면 80R 보스를 화면·음성으로 미리 알려 줄지 (v4.1) */
+    fun normal80Enabled(ctx: Context): Boolean = sp(ctx).getBoolean("normal80_on", true)
+
+    fun setNormal80Enabled(ctx: Context, on: Boolean) =
+        sp(ctx).edit().putBoolean("normal80_on", on).apply()
+
     /** 70R 보스가 나온 뒤 몇 초 있다가 알려 줄지 (PC 미출현 팝업: 6초) */
     fun remainDelaySec(ctx: Context): Int = sp(ctx).getInt("remain_delay", 6).coerceIn(0, 60)
 
