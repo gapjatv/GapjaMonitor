@@ -22,6 +22,9 @@ import java.io.File
  *   • 인식 음성 — 보스가 처음 나왔을 때 알려주는 소리 ("그런트", "샤먼" …)
  *   • 경보 음성 — 보스가 나온 뒤 위험 경보 시간에 울리는 소리 (경보음 · "변신주의" 등)
  *
+ *   • 멘트 — 보스가 나왔을 때 읽을 문장을 직접 적는다 (MP3 없이 기계 음성으로 읽음, v1.8)
+ *   • 80R 멘트 — 태초 80R 보스(나하투·반파이어·블랑카) 예고 때 읽을 문장 (v4.6)
+ *
  * [변경] 으로 고른 MP3 는 따로 보관하고(voices_user / alarms_user) 원본은 건드리지 않는다.
  * [원본] 을 누르면 내가 지정한 파일을 지우고 앱에 들어 있던 원래 소리로 돌아간다.
  */
@@ -67,13 +70,16 @@ class VoiceActivity : AppCompatActivity() {
         col.removeAllViews()
         col.addView(UiInsets.backButton(this))
         col.addView(TextView(this).apply {
-            text = "🎵 보스별 음성 바꾸기"
+            text = "🎵 보스별 음성 · 멘트 바꾸기"
             setTextColor(Color.parseColor("#FF1ABC9C")); textSize = 20f
             setTypeface(typeface, Typeface.BOLD)
         })
         col.addView(TextView(this).apply {
             text = "• 인식 음성: 보스가 처음 나왔을 때 알려주는 소리\n" +
-                    "• 경보 음성: 보스가 나온 뒤 위험 경보 시간에 울리는 소리\n\n" +
+                    "• 경보 음성: 보스가 나온 뒤 위험 경보 시간에 울리는 소리\n" +
+                    "• 멘트: 보스가 나왔을 때 읽을 문장을 직접 적기 (예: \"그런트 나왔다 준비!\")\n" +
+                    "• 80R 멘트: 태초 80R 보스 예고 때 읽을 문장 (나하투·반파이어·블랑카)\n" +
+                    "  ※ 인식 음성에 내 MP3를 넣었다면 MP3가 먼저 재생됩니다.\n\n" +
                     "[변경] 을 누르고 MP3 파일을 고르면 그 보스에만 바로 적용됩니다. 파일 이름은 아무거나 괜찮아요.\n" +
                     "[원본] 을 누르면 앱에 들어 있던 원래 소리로 돌아갑니다. ▶ 는 미리 듣기."
             setTextColor(Color.parseColor("#FF8C9BA6")); textSize = 12f
@@ -97,6 +103,8 @@ class VoiceActivity : AppCompatActivity() {
         })
         card.addView(line(boss, alarm = false))
         card.addView(line(boss, alarm = true))
+        card.addView(phraseLine(boss, r80 = false))
+        if (boss in BossCatalog.NORMAL_ROUND_BOSSES) card.addView(phraseLine(boss, r80 = true))
         col.addView(card, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
         ).also { it.setMargins(0, dp(4), 0, dp(6)) })
@@ -124,6 +132,80 @@ class VoiceActivity : AppCompatActivity() {
         })
         row.addView(small("원본", if (custom) "#C0392B" else "#3C4B5A") { askRestore(boss, alarm, custom) })
         return row
+    }
+
+    /** 한 줄: 멘트(또는 80R 멘트) 글자 + ▶ + 수정 + 원본 */
+    private fun phraseLine(boss: String, r80: Boolean): LinearLayout {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(4), 0, 0)
+        }
+        val mine = if (r80) Prefs.bossPhrase80(this, boss) else Prefs.bossPhrase(this, boss)
+        val custom = mine.isNotBlank()
+        val def = defaultPhrase(boss, r80)
+        val mp3First = !r80 && Speaker.userVoice(this, boss).let { it.exists() && it.length() > 0 }
+        row.addView(TextView(this).apply {
+            text = (if (r80) "80R: " else "멘트: ") +
+                    (if (custom) "\"$mine\"" else "기본 \"$def\"") +
+                    (if (custom && mp3First) "  (내 MP3가 먼저 재생됨)" else "")
+            setTextColor(Color.parseColor(if (custom) "#FFF39C12" else "#FFD5DEE6")); textSize = 12f
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        row.addView(small("▶", "#16A085") { speaker.preview(null, mine.ifBlank { def }) })
+        row.addView(small("수정", "#2980B9") { editPhrase(boss, r80) })
+        row.addView(small("원본", if (custom) "#C0392B" else "#3C4B5A") {
+            if (!custom) {
+                Toast.makeText(this, "이미 기본 멘트입니다", Toast.LENGTH_SHORT).show()
+            } else {
+                if (r80) Prefs.setBossPhrase80(this, boss, "") else Prefs.setBossPhrase(this, boss, "")
+                Bus.log("💬 [멘트] $boss ${if (r80) "80R " else ""}멘트 → 기본")
+                Toast.makeText(this, "기본 멘트로 되돌렸습니다", Toast.LENGTH_SHORT).show()
+                build()
+            }
+        })
+        return row
+    }
+
+    private fun defaultPhrase(boss: String, r80: Boolean): String =
+        if (r80) Prefs.default80Phrase(boss) else PcDefaults.VOICE_TEXT[boss] ?: boss
+
+    /** 멘트 고치기 창 */
+    private fun editPhrase(boss: String, r80: Boolean) {
+        val cur = (if (r80) Prefs.bossPhrase80(this, boss) else Prefs.bossPhrase(this, boss))
+            .ifBlank { defaultPhrase(boss, r80) }
+        val input = android.widget.EditText(this).apply {
+            setText(cur); setSelection(cur.length)
+            setSingleLine(false); maxLines = 3
+            hint = defaultPhrase(boss, r80)
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(6), dp(20), 0)
+            addView(input)
+        }
+        val dlg = AlertDialog.Builder(this)
+            .setTitle("'$boss' ${if (r80) "80R 예고" else "등장"} 멘트")
+            .setMessage(if (r80) "태초 80R 에 이 보스가 남았을 때 읽을 문장입니다." else "이 보스가 나왔을 때 읽을 문장입니다.")
+            .setView(box)
+            .setPositiveButton("저장") { _, _ ->
+                val t = input.text.toString().trim()
+                // 기본과 같은 글이면 따로 저장하지 않는다 (기본이 바뀌면 같이 따라가게)
+                val v = if (t == defaultPhrase(boss, r80)) "" else t
+                if (r80) Prefs.setBossPhrase80(this, boss, v) else Prefs.setBossPhrase(this, boss, v)
+                Bus.log("💬 [멘트] $boss ${if (r80) "80R " else ""}멘트 → " + (if (v.isBlank()) "기본" else "\"$v\""))
+                Toast.makeText(this, "저장했습니다", Toast.LENGTH_SHORT).show()
+                build()
+            }
+            .setNeutralButton("미리 듣기", null)
+            .setNegativeButton("취소", null)
+            .create()
+        dlg.setOnShowListener {
+            // 미리 듣기는 창을 닫지 않는다
+            dlg.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
+                speaker.preview(null, input.text.toString().ifBlank { defaultPhrase(boss, r80) })
+            }
+        }
+        dlg.show()
     }
 
     private fun small(t: String, color: String, act: () -> Unit) = Button(this).apply {
@@ -158,7 +240,11 @@ class VoiceActivity : AppCompatActivity() {
             }
             speaker.preview(f, PcDefaults.WARN_TEXT[boss])
         } else {
-            speaker.preview(speaker.bossVoiceFile(boss), PcDefaults.VOICE_TEXT[boss] ?: boss)
+            // 내 MP3 > 내 멘트 > 기본 음성 순서 (실제 알림과 같게)
+            val mine = Speaker.userVoice(this, boss)
+            val phrase = Prefs.bossPhrase(this, boss)
+            if (!(mine.exists() && mine.length() > 0) && phrase.isNotBlank()) speaker.preview(null, phrase)
+            else speaker.preview(speaker.bossVoiceFile(boss), PcDefaults.VOICE_TEXT[boss] ?: boss)
         }
     }
 

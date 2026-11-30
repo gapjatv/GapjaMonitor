@@ -130,10 +130,51 @@ class MainActivity : AppCompatActivity() {
     ) { uris ->
         if (uris.isNullOrEmpty()) return@registerForActivityResult
         val (ok, skipped) = templates.importAll(uris)
-        Bus.log("📦 백업에서 내 사진 $ok 장을 되살렸습니다." +
+        val sets = templates.lastSettingsRestored
+        Bus.log("📦 백업에서 내 사진 $ok 장" + (if (sets >= 0) "과 설정" else "") + "을 되살렸습니다." +
                 if (skipped.isNotEmpty()) " (건너뜀: ${skipped.size}개)" else "")
-        toast("내 사진 $ok 장을 되살렸습니다")
-        refresh()
+        toast("내 사진 $ok 장" + (if (sets >= 0) " · 설정" else "") + " 되살림")
+        if (sets >= 0) Bus.settingsChanged()
+        // 다시 깐 앱은 예전 설치가 남긴 백업을 자기 것으로 보지 않으므로, 이번 설치 기준으로 다시 백업해 둔다
+        val app = applicationContext
+        Thread {
+            try { Backup.saveAll(app) } catch (_: Throwable) {}
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                // 설정을 되살렸으면 화면의 체크·막대가 새 값으로 보이게 다시 그린다
+                if (sets >= 0) recreate() else { refresh(); updateBackupStatus(force = true) }
+            }
+        }.start()
+    }
+
+    /** 백업 상태 글자 (사진첩 › 운빨보스알림 기준) */
+    private var backupStatusView: TextView? = null
+    private var backupStatusAt = 0L
+
+    private fun updateBackupStatus(force: Boolean = false) {
+        val v = backupStatusView ?: return
+        val now = System.currentTimeMillis()
+        if (!force && now - backupStatusAt < 3000) return
+        backupStatusAt = now
+        val app = applicationContext
+        Thread {
+            val st = try { Backup.status(app) } catch (_: Throwable) { null } ?: return@Thread
+            runOnUiThread {
+                if (st.tplTotal == 0) {
+                    v.text = "ⓘ 아직 백업할 내 사진이 없습니다." + if (st.settingsSaved) " (설정은 백업됨)" else ""
+                    v.setTextColor(DIM)
+                } else if (st.allOk) {
+                    v.text = "✅ 백업 완료 — 내 사진 ${st.tplTotal}장 · 설정"
+                    v.setTextColor(Color.parseColor("#FF2ECC71"))
+                } else {
+                    val miss = ArrayList<String>()
+                    if (st.tplMissing > 0) miss.add("내 사진 ${st.tplMissing}장")
+                    if (!st.settingsSaved) miss.add("설정")
+                    v.text = "⚠️ 아직 백업 안 됨: ${miss.joinToString(" · ")}\n→ [📦 지금 백업] 을 눌러 주세요"
+                    v.setTextColor(Color.parseColor("#FFF1C40F"))
+                }
+            }
+        }.start()
     }
 
     /** [백업에서 되살리기] 안내 → 폴더에서 여러 장 고르기 */
@@ -145,7 +186,7 @@ class MainActivity : AppCompatActivity() {
                     "2) 위쪽의 '모두 선택'(또는 ⋮ › 모두 선택)을 누릅니다.\n" +
                     "   (몇 장만 되살리려면 원하는 사진을 하나씩 톡톡 누르면 됩니다)\n" +
                     "3) '선택' 또는 '열기' 를 누르면 끝!\n\n" +
-                    "자르기 전 전체 화면('캡처_날짜' 사진)은 알아서 건너뜁니다.\n" +
+                    "내 사진과 설정('설정백업')이 함께 돌아옵니다. 자르기 전 전체 화면('캡처_날짜' 사진)은 알아서 건너뜁니다.\n" +
                     "폴더가 바로 안 열리면 ☰ › 사진(Pictures) › 운빨보스알림 으로 들어가 주세요.")
             .setPositiveButton("사진 고르기") { _, _ -> pickBackup.launch(arrayOf("image/png")) }
             .setNegativeButton("취소", null)
@@ -254,6 +295,8 @@ class MainActivity : AppCompatActivity() {
         templates = TemplateStore(this)
         seqRepo = SeqRepo(this)
         speaker = Speaker(this)
+        // 설정이 바뀌면 잠시 뒤 사진첩 › 운빨보스알림 '설정백업' 에 자동으로 남긴다 (v4.6)
+        Backup.watchSettings(this)
         mode = GameMode.from(Prefs.mode(this))
 
         if (!OpenCVLoader.initLocal()) {
@@ -609,7 +652,7 @@ class MainActivity : AppCompatActivity() {
             btn("🔈 음성 테스트", "#16A085") { speaker.sayBoss("그런트") },
             btn("🔊 MP3 추가", "#2980B9") { pickVoices.launch(arrayOf("audio/mpeg")) }
         ))
-        col.addView(btn("🎵 보스별 음성 바꾸기 (인식 음성 · 경보 음성 / 원본 되돌리기)", "#8E44AD") {
+        col.addView(btn("🎵 보스별 음성 · 멘트 바꾸기 (인식 · 경보 · 멘트 · 80R 멘트)", "#8E44AD") {
             startActivity(Intent(this, VoiceActivity::class.java))
         })
         col.addView(TextView(this).apply {
@@ -641,12 +684,21 @@ class MainActivity : AppCompatActivity() {
         col.addView(row(
             btn("📦 지금 백업", "#2C3E50") {
                 val n = Backup.saveAll(this)
-                toast(if (n > 0) "내 사진 ${n}장을 '${Backup.LOCATION}' 에 백업했습니다" else "백업할 내 사진이 아직 없습니다")
+                toast(if (n > 0) "내 사진 ${n}장과 설정을 '${Backup.LOCATION}' 에 백업했습니다"
+                      else "설정을 '${Backup.LOCATION}' 에 백업했습니다 (백업할 내 사진은 아직 없습니다)")
+                updateBackupStatus(force = true)
             },
             btn("♻️ 백업에서 되살리기", "#2C3E50") { askRestore() }
         ))
+        backupStatusView = TextView(this).apply {
+            setTextColor(DIM); textSize = 12f
+            setTypeface(typeface, Typeface.BOLD)
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+        }
+        col.addView(backupStatusView)
         col.addView(body("직접 캡처한 사진은 앱을 껐다 켜도, 업데이트해도 그대로 남습니다. " +
                 "앱을 '삭제' 할 때만 지워지므로, 등록할 때마다 '${Backup.LOCATION}' 에도 자동으로 한 장씩 남겨 둡니다. " +
+                "설정(위치·크기·볼륨·인식위치·멘트)도 '설정백업' 한 장으로 자동 저장됩니다. (깃허브 열쇠는 담지 않습니다) " +
                 "앱을 다시 깔았다면 [백업에서 되살리기] 에서 여러 장을 한꺼번에 골라 되살리세요."))
 
         // ── 기본 자료 ──
@@ -845,7 +897,8 @@ class MainActivity : AppCompatActivity() {
         })
         col.addView(body("태초 모드: 30·60·80라운드에는 태초 전용 보스(나하투·반파이어·블랑카) 3마리가 돌아가며 나옵니다. " +
                 "2마리가 확인되면(60R 보스) 5초 뒤에 남은 1마리 사진을 같은 자리·크기로 3초 띄우고 " +
-                "\"80라운드 보스 블랑카입니다\" 처럼 읽어 줍니다. 나하투일 때만 \"80라운드 나하투 로카 또는 우치 준비하세요\" 라고 읽어 줍니다. 사진은 서서히 사라집니다."))
+                "\"80라운드 보스 블랑카입니다\" 처럼 읽어 줍니다. 나하투일 때만 \"80라운드 나하투 로카 또는 우치 준비하세요\" 라고 읽어 줍니다. " +
+                "읽는 문장은 [🎵 보스별 음성 · 멘트 바꾸기] 의 '80R' 줄에서 바꿀 수 있습니다. 사진은 서서히 사라집니다."))
         col.addView(check("태초 80R 확정 화면·음성 안내", Prefs.normal80Enabled(this)) {
             Prefs.setNormal80Enabled(this, it)
         })
@@ -1129,6 +1182,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun refresh() {
         if (!::statusView.isInitialized) return
+        updateBackupStatus()
         val usePc = Prefs.usePcTemplates(this)
         val m = GameMode.from(Prefs.mode(this))
         val targets = BossCatalog.watchList(m) + PcDefaults.lobbiesFor(m)

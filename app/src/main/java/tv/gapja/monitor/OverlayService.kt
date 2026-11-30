@@ -107,6 +107,8 @@ class OverlayService : Service() {
     override fun onCreate() {
         super.onCreate()
         if (!Prefs.overlayEnabled(this)) { stopSelf(); return }
+        // 알림창에서 위치·크기를 바꿔도 잠시 뒤 '설정백업' 에 자동으로 남긴다 (v4.6)
+        Backup.watchSettings(this)
         Bus.zoneEditing = false
         if (!attachTo(Bus.gameDisplay)) {
             Bus.log("⚠️ 화면 위에 띄울 방법이 없습니다. 메인 화면에서 '접근성' 을 켜거나 " +

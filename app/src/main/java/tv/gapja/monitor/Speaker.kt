@@ -128,8 +128,19 @@ class Speaker(private val ctx: Context) {
         if (!Prefs.voiceEnabled(ctx)) return
         if (!Prefs.speakBossName(ctx)) return
         val text = PcDefaults.VOICE_TEXT[name] ?: name
-        // ① [보스별 음성 바꾸기] 로 지정한 파일 ② 보스이름.mp3 ③ 줄임말.mp3(기본 음성) ④ 내장 TTS
-        val cands = listOf(userVoice(ctx, name), File(voiceDir, "$name.mp3"), File(voiceDir, "$text.mp3"))
+        // ① [보스별 음성 바꾸기] 로 지정한 파일 ② 내가 적은 멘트(내장 TTS) ③ 보스이름.mp3 ④ 줄임말.mp3(기본 음성) ⑤ 내장 TTS
+        val mine = userVoice(ctx, name)
+        if (mine.exists() && mine.length() > MIN_AUDIO_BYTES) {
+            Bus.log("🔊 [$name] 내가 지정한 MP3 재생 (${mine.name})")
+            playFile(mine, fallback = Prefs.bossPhrase(ctx, name).ifBlank { text })
+            return
+        }
+        val phrase = Prefs.bossPhrase(ctx, name)
+        if (phrase.isNotBlank()) {
+            Bus.log("💬 [$name] 내 멘트 읽기 \"$phrase\"")
+            say(phrase); return
+        }
+        val cands = listOf(File(voiceDir, "$name.mp3"), File(voiceDir, "$text.mp3"))
         for (mp3 in cands) {
             if (mp3.exists() && mp3.length() > MIN_AUDIO_BYTES) {
                 Bus.log("🔊 [$name] 등록된 MP3 재생 (${mp3.name})")

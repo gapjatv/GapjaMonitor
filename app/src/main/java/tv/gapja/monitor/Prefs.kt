@@ -17,6 +17,33 @@ object Prefs {
 
     private fun sp(ctx: Context) = ctx.getSharedPreferences(F, Context.MODE_PRIVATE)
 
+    /** 설정 전체 (설정 백업·되살리기용) */
+    fun raw(ctx: Context): android.content.SharedPreferences = sp(ctx)
+
+    // ── 보스별 멘트 (v4.6) ───────────────────────────────────
+    /** 보스가 나왔을 때 읽을 내 멘트 (비어 있으면 기본) */
+    fun bossPhrase(ctx: Context, boss: String): String = sp(ctx).getString("phrase_$boss", "") ?: ""
+    fun setBossPhrase(ctx: Context, boss: String, v: String) {
+        val e = sp(ctx).edit()
+        if (v.isBlank()) e.remove("phrase_$boss") else e.putString("phrase_$boss", v.trim())
+        e.apply()
+    }
+
+    /** 태초 80R 보스 예고 때 읽을 내 멘트 (비어 있으면 기본) */
+    fun bossPhrase80(ctx: Context, boss: String): String = sp(ctx).getString("phrase80_$boss", "") ?: ""
+    fun setBossPhrase80(ctx: Context, boss: String, v: String) {
+        val e = sp(ctx).edit()
+        if (v.isBlank()) e.remove("phrase80_$boss") else e.putString("phrase80_$boss", v.trim())
+        e.apply()
+    }
+
+    /** 태초 80R 기본 멘트 — 나하투만 대비 멘트 */
+    fun default80Phrase(boss: String): String =
+        if (boss == "나하투") "80라운드 나하투 로카 또는 우치 준비하세요" else "80라운드 보스 ${boss}입니다"
+
+    /** 태초 80R 에 실제로 읽을 멘트 */
+    fun phrase80(ctx: Context, boss: String): String = bossPhrase80(ctx, boss).ifBlank { default80Phrase(boss) }
+
     // ── 감시 ──────────────────────────────────────────────────────
 
     /** 화면 축소 비율 — 작을수록 빠르고, 너무 작으면 작은 보스를 놓친다 */

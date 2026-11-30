@@ -326,11 +326,28 @@ class TemplateStore(private val ctx: Context) {
         var ok = 0
         val skipped = ArrayList<String>()
         val imported = ArrayList<String>()
-        for (u in uris) {
+        var settings = -1
+        // 앱을 다시 깔고 백업하면 같은 이름 뒤에 ' (1)', ' (2)' 가 붙어 쌓인다.
+        // 숫자가 작은(오래된) 것부터 넣어서, 같은 사진이 여러 장이면 가장 새것이 남게 한다.
+        val tail = Regex(" \\((\\d+)\\)(?=\\.png$)", RegexOption.IGNORE_CASE)
+        val ordered = uris.map { u -> u to displayName(u) }
+            .sortedBy { (_, raw) -> raw?.let { tail.find(it)?.groupValues?.get(1)?.toIntOrNull() } ?: 0 }
+        for ((u, raw) in ordered) {
             // 백업 폴더에서 가져올 때 붙는 ' (1)' 같은 꼬리는 떼어낸다
-            val name = displayName(u)?.replace(Regex(" \\(\\d+\\)(?=\\.png$)", RegexOption.IGNORE_CASE), "")
+            val name = raw?.replace(tail, "")
             if (name == null || !name.lowercase().endsWith(".png")) {
                 skipped.add(name ?: u.toString()); continue
+            }
+            // 설정 백업('설정백업.png') → 위치·크기·볼륨·인식위치·멘트 등을 되살린다
+            if (Backup.isSettingsName(name)) {
+                try {
+                    val bytes = ctx.contentResolver.openInputStream(u)?.use { it.readBytes() }
+                    val n = if (bytes != null) Backup.restoreSettings(ctx, bytes) else -1
+                    if (n >= 0) settings = n else skipped.add(name)
+                } catch (e: Exception) {
+                    Log.w(TAG, "설정 되살리기 실패: $name", e); skipped.add(name)
+                }
+                continue
             }
             // 자르기 전 전체 화면(원본화면 폴더의 '캡처_날짜.png')은 인식용 사진이 아니라서 건너뛴다
             if (Regex("^캡처_\\d{8}_\\d{6}\\.png$", RegexOption.IGNORE_CASE).matches(name)) {
@@ -350,8 +367,13 @@ class TemplateStore(private val ctx: Context) {
         cache.clear()
         generation++
         GitHubSync.syncFiles(ctx, imported)
+        lastSettingsRestored = settings
         return ok to skipped
     }
+
+    /** 마지막 importAll 에서 되살린 설정 수 (설정백업이 없었으면 -1) */
+    var lastSettingsRestored = -1
+        private set
 
     /** 템플릿 전체 삭제 */
     fun clear(): Int {

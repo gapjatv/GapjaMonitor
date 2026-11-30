@@ -1165,9 +1165,8 @@ class CaptureService : Service() {
             if (Predictor.normal80R(session.activationOrder, session.mainCount()) != target) return@postDelayed
             Bus.log("🎯 [태초 80R 확정] 80라운드 보스는 '$target' 입니다.")
             Bus.showRemaining(listOf(target), NORMAL80_SHOW_MS, sticky = true)
-            // 나하투일 때만 대비 멘트를 붙인다 (나머지는 보스 이름만 알려 준다)
-            speaker.say(if (target == "나하투") "80라운드 나하투 로카 또는 우치 준비하세요"
-                        else "80라운드 보스 ${target}입니다")
+            // 기본: 나하투만 대비 멘트, 나머지는 '80라운드 보스 ○○입니다' — [보스별 음성 · 멘트 바꾸기] 에서 바꿀 수 있다
+            speaker.say(Prefs.phrase80(this@CaptureService, target))
         }, NORMAL80_DELAY_MS)
     }
 
