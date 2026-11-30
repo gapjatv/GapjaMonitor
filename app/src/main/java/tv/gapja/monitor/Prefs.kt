@@ -154,6 +154,9 @@ object Prefs {
         sp(ctx).edit().putBoolean("overlay", on).apply()
 
     fun overlayX(ctx: Context): Int = sp(ctx).getInt("ov_x", 16)
+
+    /** 보스 사진 줄을 한 번이라도 옮겨 저장했는지 (아니면 처음엔 화면 오른쪽에 띄운다) */
+    fun hasOverlayPos(ctx: Context): Boolean = sp(ctx).contains("ov_x")
     fun overlayY(ctx: Context): Int = sp(ctx).getInt("ov_y", 120)
 
     fun setOverlayPos(ctx: Context, x: Int, y: Int) =

@@ -118,16 +118,38 @@ class MainActivity : AppCompatActivity() {
         ActivityResultContracts.RequestPermission()
     ) { /* 거부해도 동작은 한다 — 알림만 안 보인다 */ }
 
-    /** 백업(다운로드/GapjaMonitor)에서 내 사진 되살리기 */
+    /** 백업(사진첩 › 운빨보스알림)에서 내 사진 되살리기 — 여러 장을 한꺼번에 고른다, 폴더를 바로 연다 */
     private val pickBackup = registerForActivityResult(
-        ActivityResultContracts.OpenMultipleDocuments()
+        object : ActivityResultContracts.OpenMultipleDocuments() {
+            override fun createIntent(context: android.content.Context, input: Array<String>): Intent =
+                super.createIntent(context, input).apply {
+                    putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                    putExtra(android.provider.DocumentsContract.EXTRA_INITIAL_URI, Backup.FOLDER_URI)
+                }
+        }
     ) { uris ->
         if (uris.isNullOrEmpty()) return@registerForActivityResult
         val (ok, skipped) = templates.importAll(uris)
         Bus.log("📦 백업에서 내 사진 $ok 장을 되살렸습니다." +
-                if (skipped.isNotEmpty()) " (PNG가 아니어서 건너뜀: ${skipped.size}개)" else "")
+                if (skipped.isNotEmpty()) " (건너뜀: ${skipped.size}개)" else "")
         toast("내 사진 $ok 장을 되살렸습니다")
         refresh()
+    }
+
+    /** [백업에서 되살리기] 안내 → 폴더에서 여러 장 고르기 */
+    private fun askRestore() {
+        androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle("백업에서 되살리기")
+            .setMessage("'${Backup.LOCATION}' 폴더가 열립니다.\n\n" +
+                    "1) 사진 한 장을 꾹 눌러 선택합니다.\n" +
+                    "2) 위쪽의 '모두 선택'(또는 ⋮ › 모두 선택)을 누릅니다.\n" +
+                    "   (몇 장만 되살리려면 원하는 사진을 하나씩 톡톡 누르면 됩니다)\n" +
+                    "3) '선택' 또는 '열기' 를 누르면 끝!\n\n" +
+                    "자르기 전 전체 화면('캡처_날짜' 사진)은 알아서 건너뜁니다.\n" +
+                    "폴더가 바로 안 열리면 ☰ › 사진(Pictures) › 운빨보스알림 으로 들어가 주세요.")
+            .setPositiveButton("사진 고르기") { _, _ -> pickBackup.launch(arrayOf("image/png")) }
+            .setNegativeButton("취소", null)
+            .show()
     }
 
     private val pickTemplates = registerForActivityResult(
@@ -621,13 +643,11 @@ class MainActivity : AppCompatActivity() {
                 val n = Backup.saveAll(this)
                 toast(if (n > 0) "내 사진 ${n}장을 '${Backup.LOCATION}' 에 백업했습니다" else "백업할 내 사진이 아직 없습니다")
             },
-            btn("♻️ 백업에서 되살리기", "#2C3E50") {
-                toast("'${Backup.LOCATION}' 폴더에서 사진을 모두 골라 주세요")
-                pickBackup.launch(arrayOf("image/png"))
-            }
+            btn("♻️ 백업에서 되살리기", "#2C3E50") { askRestore() }
         ))
         col.addView(body("직접 캡처한 사진은 앱을 껐다 켜도, 업데이트해도 그대로 남습니다. " +
-                "앱을 '삭제' 할 때만 지워지므로, 캡처할 때마다 '${Backup.LOCATION}' 에도 자동으로 한 장씩 남겨 둡니다."))
+                "앱을 '삭제' 할 때만 지워지므로, 등록할 때마다 '${Backup.LOCATION}' 에도 자동으로 한 장씩 남겨 둡니다. " +
+                "앱을 다시 깔았다면 [백업에서 되살리기] 에서 여러 장을 한꺼번에 골라 되살리세요."))
 
         // ── 기본 자료 ──
         col.addView(h("기본 자료"))
@@ -825,7 +845,7 @@ class MainActivity : AppCompatActivity() {
         })
         col.addView(body("태초 모드: 30·60·80라운드에는 태초 전용 보스(나하투·반파이어·블랑카) 3마리가 돌아가며 나옵니다. " +
                 "2마리가 확인되면(60R 보스) 5초 뒤에 남은 1마리 사진을 같은 자리·크기로 3초 띄우고 " +
-                "\"블랑카 80확정 대비해주세요\" 처럼 읽어 줍니다. 사진은 서서히 사라집니다."))
+                "\"80라운드 보스 블랑카입니다\" 처럼 읽어 줍니다. 나하투일 때만 \"80라운드 나하투 로카 또는 우치 준비하세요\" 라고 읽어 줍니다. 사진은 서서히 사라집니다."))
         col.addView(check("태초 80R 확정 화면·음성 안내", Prefs.normal80Enabled(this)) {
             Prefs.setNormal80Enabled(this, it)
         })

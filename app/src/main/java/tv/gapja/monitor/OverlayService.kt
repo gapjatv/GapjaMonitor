@@ -306,6 +306,16 @@ class OverlayService : Service() {
             addFailed = true
             lastAddError = "${e.javaClass.simpleName}: ${e.message}"
         }
+        // 처음 설치(한 번도 옮기지 않음)면 화면 오른쪽 끝에 붙여서 띄운다 (v4.5) — 옮기면 그 자리를 기억한다
+        if (!Prefs.hasOverlayPos(this)) {
+            v.post {
+                val lp = stripLp ?: return@post
+                if (strip !== v || Prefs.hasOverlayPos(this) || v.width <= 0) return@post
+                val (sw, _) = screenSize()
+                lp.x = max(0, sw - v.width - dp(8))
+                try { wm?.updateViewLayout(v, lp) } catch (_: Exception) {}
+            }
+        }
     }
 
     /**
@@ -502,8 +512,8 @@ class OverlayService : Service() {
         if (t.text != txt) t.text = txt
         val vis = if (show) View.VISIBLE else View.GONE
         if (t.visibility != vis) t.visibility = vis
-        // 보스 인식 뒤 게임 중에는 버튼 글자를 '설정' 으로 줄인다 (그 밖에는 '보스설정' 그대로)
-        if (show && chipMain?.text != "설정") chipMain?.text = "설정"
+        // 보스 인식 뒤 게임 중에는 버튼 글자를 '설정' 으로 줄인다 (그 밖에는 '보스설정' 그대로, 캡처 중엔 '캡처중..')
+        if (show && !capturing && chipMain?.text != "설정") chipMain?.text = "설정"
     }
 
     private fun wakeChip() {
@@ -532,7 +542,10 @@ class OverlayService : Service() {
             }
         }
         chipMain = mainBtn
-        box.addView(mainBtn)
+        // 버튼은 글자에 맞게 (아래 작은 글씨 폭에 눌려 '설정' 이 잘리지 않게), '보스설정' 정도의 최소 폭 (v4.5)
+        mainBtn.minWidth = dp(76)
+        box.addView(mainBtn, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         // 지금 모드·배속 (작은 글씨) — 버튼과 같은 창이라 버튼이 흐려지면 같이 흐려진다
         val modeTag = TextView(uiCtx).apply {
             setSingleLine(true)
@@ -709,12 +722,16 @@ class OverlayService : Service() {
             }
         }
         chipMain?.text = when {
+            capturing -> "캡처중.."
             !run -> "보스설정 · 멈춤"
             Bus.paused -> "보스설정 · ⏸"
             else -> "보스설정"
         }
         syncModeTag()
     }
+
+    /** 보스캡처 저장 중 ([보스설정] 글자를 '캡처중..' 으로 둔다) */
+    private var capturing = false
 
     /** [시작] 게임 화면에서 바로 감시를 시작한다 (화면 공유 동의 창만 한 번 뜬다) */
     private fun startFromOverlay() {
@@ -751,6 +768,7 @@ class OverlayService : Service() {
         chipMain?.apply {
             textSize = 13f * k
             setPadding((dp(12) * k).toInt(), (dp(7) * k).toInt(), (dp(12) * k).toInt(), (dp(7) * k).toInt())
+            minWidth = (dp(76) * k).toInt()
         }
         chipModeTag?.textSize = 10f * k
         for (b in chipMenuBtns) {
@@ -1219,17 +1237,22 @@ class OverlayService : Service() {
                         Toast.makeText(this, "화면을 찍지 못했습니다. 다시 눌러 주세요", Toast.LENGTH_SHORT).show()
                     } else if (!Prefs.cropRightAway(this)) {
                         // 기본: 저장만 하고 게임에 그대로 머문다 (게임이 튕기지 않게)
-                        // 로딩 화면 없이 뒤에서 저장하고, 끝나면 로비 안내처럼 '저장함' 만 짧게 띄운다 (v4.4)
+                        // 로딩 화면 없이 뒤에서 저장한다. 그동안 [보스설정] 글자가 '캡처중..' 으로 바뀌고,
+                        // 끝나면 로비 안내처럼 '캡처 되었습니다.' 를 짧게 띄우고 원래 글자로 돌아간다 (v4.5)
                         val mode = Bus.mode
                         val hint = Bus.activated.lastOrNull()
+                        capturing = true
+                        chipMain?.text = "캡처중.."
                         Thread {
                             val f = Snaps.save(this, bmp, mode, hint)
                             Backup.saveFullScreen(this, bmp, "캡처")
                             val n = Snaps.count(this)
                             bmp.recycle()
                             main.post {
+                                capturing = false
+                                refreshMenu()
                                 if (f != null) {
-                                    showNotice("저장함")
+                                    showNotice("캡처 되었습니다.")
                                     Bus.log("📸 캡처를 저장했습니다 (캡처함 ${n}장). 판이 끝나면 메인 화면 [📸 캡처함] 에서 잘라 등록하세요.")
                                 } else {
                                     Toast.makeText(this, "캡처를 저장하지 못했습니다", Toast.LENGTH_SHORT).show()

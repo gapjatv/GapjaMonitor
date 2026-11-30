@@ -82,6 +82,11 @@ object Backup {
         return n
     }
 
+    /** 사진첩 '운빨보스알림' 폴더 (되살리기 화면을 이 폴더에서 바로 열 때 쓴다) */
+    val FOLDER_URI: android.net.Uri = android.net.Uri.parse(
+        "content://com.android.externalstorage.documents/document/primary%3A" +
+                android.net.Uri.encode(RELATIVE.trimEnd('/')))
+
     /** 사용자에게 보여줄 백업 위치 */
     const val LOCATION = "사진첩 › 운빨보스알림"
 }

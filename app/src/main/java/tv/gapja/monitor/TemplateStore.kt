@@ -332,6 +332,10 @@ class TemplateStore(private val ctx: Context) {
             if (name == null || !name.lowercase().endsWith(".png")) {
                 skipped.add(name ?: u.toString()); continue
             }
+            // 자르기 전 전체 화면(원본화면 폴더의 '캡처_날짜.png')은 인식용 사진이 아니라서 건너뛴다
+            if (Regex("^캡처_\\d{8}_\\d{6}\\.png$", RegexOption.IGNORE_CASE).matches(name)) {
+                skipped.add(name); continue
+            }
             try {
                 ctx.contentResolver.openInputStream(u)?.use { ins ->
                     File(dir, name).outputStream().use { outs -> ins.copyTo(outs) }

@@ -13,8 +13,8 @@ android {
         // 화면 캡처(MediaProjection)와 포그라운드 서비스 타입이 필요하므로 최소 29.
         minSdk = 29
         targetSdk = 35
-        versionCode = 35
-        versionName = "4.4"
+        versionCode = 36
+        versionName = "4.5"
 
         // 어떤 ABI 를 담을지는 아래 splits 에서 정한다 (기기 종류별 APK)
     }
