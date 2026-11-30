@@ -65,6 +65,7 @@ class VoiceActivity : AppCompatActivity() {
 
     private fun build() {
         col.removeAllViews()
+        col.addView(UiInsets.backButton(this))
         col.addView(TextView(this).apply {
             text = "🎵 보스별 음성 바꾸기"
             setTextColor(Color.parseColor("#FF1ABC9C")); textSize = 20f

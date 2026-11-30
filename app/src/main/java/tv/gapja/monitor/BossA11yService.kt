@@ -37,7 +37,9 @@ class BossA11yService : AccessibilityService() {
         super.onServiceConnected()
         instance = this
         Bus.log("♿ 접근성 화면 읽기가 켜졌습니다. (확인창 없이 시작할 수 있습니다)")
-        findGame()
+        try { findGame() } catch (e: Throwable) { Log.w(TAG, "게임 찾기 실패", e) }
+        // 메인 화면의 권한 상태(✔/⚠)를 바로 바꾼다
+        Bus.settingsChanged()
     }
 
     private var lastScanAt = 0L
@@ -83,6 +85,12 @@ class BossA11yService : AccessibilityService() {
     /** 창이 바뀔 때 — 게임 창이면 그 화면 번호를 기억한다 (화면 내용은 읽지 않는다) */
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
+        // 여기서 오류가 나면 안드로이드가 접근성을 '작동 안 함' 으로 멈춰 버린다 (스위치는 켜진 채로).
+        // 그래서 어떤 오류도 밖으로 내보내지 않는다 (v4.4).
+        try { handleEvent(event) } catch (e: Throwable) { Log.w(TAG, "접근성 이벤트 처리 실패", e) }
+    }
+
+    private fun handleEvent(event: AccessibilityEvent) {
         when (event.eventType) {
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
                 val pkg = event.packageName?.toString() ?: return
@@ -136,6 +144,7 @@ class BossA11yService : AccessibilityService() {
     override fun onDestroy() {
         if (instance === this) instance = null
         executor.shutdown()
+        Bus.settingsChanged()
         super.onDestroy()
     }
 
@@ -145,6 +154,7 @@ class BossA11yService : AccessibilityService() {
      */
     fun grab(cb: (Bitmap?, Int) -> Unit) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) { cb(null, -1); return }
+        if (executor.isShutdown) { cb(null, -3); return }
         try {
             takeScreenshot(targetDisplay(), executor, object : TakeScreenshotCallback {
                 override fun onSuccess(result: ScreenshotResult) {

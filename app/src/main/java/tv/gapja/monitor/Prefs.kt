@@ -225,6 +225,16 @@ object Prefs {
     fun setChipPos(ctx: Context, x: Int, y: Int) =
         sp(ctx).edit().putInt("chip_x", x).putInt("chip_y", y).apply()
 
+    /**
+     * [보스설정] 버튼을 한 번이라도 옮겼는지 (v4.4).
+     * 옮기기 전에는 눈에 띄게 빨간 바탕으로 깜박이고, 한 번 옮기면 평소 모양으로 돌아간다.
+     * (예전 버전에서 이미 옮겨 둔 위치가 있으면 옮긴 것으로 본다)
+     */
+    fun chipMoved(ctx: Context): Boolean =
+        sp(ctx).getBoolean("chip_moved", false) || sp(ctx).contains("chip_x")
+
+    fun setChipMoved(ctx: Context, v: Boolean) = sp(ctx).edit().putBoolean("chip_moved", v).apply()
+
     // ── 남은 보스 예측 화면 (침공 70R 보스가 나온 뒤 후보 4마리) ──
 
     /** 남은 보스 4마리를 화면·음성으로 알려 줄지 */

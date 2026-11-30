@@ -15,6 +15,25 @@ import kotlin.math.min
  */
 object UiInsets {
 
+    /** 화면 맨 위 '← 뒤로' 버튼 (v4.4 — 핸드폰·뮤뮤 모두 화면 안에서 바로 돌아갈 수 있게) */
+    fun backButton(act: android.app.Activity): View = android.widget.TextView(act).apply {
+        val d = act.resources.displayMetrics.density
+        text = "←  뒤로"
+        textSize = 15f
+        setTextColor(android.graphics.Color.WHITE)
+        setTypeface(typeface, android.graphics.Typeface.BOLD)
+        setPadding((14 * d).toInt(), (8 * d).toInt(), (18 * d).toInt(), (8 * d).toInt())
+        background = android.graphics.drawable.GradientDrawable().apply {
+            cornerRadius = 18 * d
+            setColor(android.graphics.Color.parseColor("#FF2C3E50"))
+        }
+        layoutParams = android.widget.LinearLayout.LayoutParams(
+            android.widget.LinearLayout.LayoutParams.WRAP_CONTENT,
+            android.widget.LinearLayout.LayoutParams.WRAP_CONTENT
+        ).also { it.bottomMargin = (10 * d).toInt() }
+        setOnClickListener { act.finish() }
+    }
+
     /**
      * 뷰에 시스템 바(상태바·내비게이션 바·카메라 구멍) 만큼 여백을 더한다.
      * @param extraBottomDp 아래쪽에 더 띄울 여백(dp) — 손가락이 닿기 편하게

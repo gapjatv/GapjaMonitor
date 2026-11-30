@@ -99,12 +99,6 @@ class CropActivity : AppCompatActivity() {
             setTextColor(Color.parseColor("#FF1ABC9C")); textSize = 18f
             setTypeface(typeface, Typeface.BOLD)
         })
-        col.addView(TextView(this).apply {
-            text = "두 손가락으로 확대한 뒤, 주황 네모로 보스만 감싸세요. 모서리 점을 끌면 크기가 바뀝니다.\n" +
-                    "지난번에 등록한 네모 위치·크기·확대를 기억해서 그대로 시작합니다."
-            setTextColor(Color.parseColor("#FF8C9BA6")); textSize = 12f
-        })
-
         cropView = CropView(this, source!!) { updatePreview() }
         col.addView(cropView, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f).also { it.setMargins(0, dp(8), 0, dp(4)) })
@@ -135,10 +129,6 @@ class CropActivity : AppCompatActivity() {
                 override fun onStopTrackingTouch(s: SeekBar?) {}
             })
         }
-        col.addView(TextView(this).apply {
-            text = "확대 막대 (마우스: 사진 위에서 휠 굴리기 / 막대 끌기)"
-            setTextColor(Color.parseColor("#FF8C9BA6")); textSize = 11f
-        })
         col.addView(zoomBar)
         cropView.onZoomChanged = { z -> zoomBar?.progress = ((z - 1f) * 10f).toInt() }
 
@@ -186,18 +176,31 @@ class CropActivity : AppCompatActivity() {
         row.addView(right, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         col.addView(row)
 
+        // 설명은 한 줄만 보이고, [더보기] 를 누르면 아래에 펼쳐진다 (캡처 사진을 크게 보이게)
         // 저장 방식은 자동 — 처음이면 기본 사진, 이미 이 기기 사진이 있으면 보조 사진으로 추가 (기존 사진은 지키기)
+        val more = TextView(this).apply {
+            setTextColor(Color.parseColor("#FFB8C4CC")); textSize = 12f
+            setLineSpacing(0f, 1.3f)
+            visibility = View.GONE
+            text = "• 두 손가락: 확대·축소 / 모서리·변: 크기 조절 / 빈 곳을 톡: 네모가 그 자리로\n" +
+                    "• 보스마다 기본 1장 + 보조 1장 (더 등록하면 보조 사진만 바뀜, 기본 사진은 그대로)\n" +
+                    "• 공통로비 1·2·3: 판이 끝난 '종료!' 화면 등 3가지를 칸마다 등록\n" +
+                    "• 1배속상태·2배속상태: 배속 자동 인식용 (태초·침공 따로, '배속 자동 인식' 을 켰을 때만 쓰임)\n" +
+                    "• 📐 인식위치: 보스가 나오는 자리 — 전체보스(태초·침공 일반 보스) · 시공보스(침공 특수보스 3종) 두 곳. " +
+                    "안 맞을 때만 보스 그림보다 넉넉하게 바꾸기 (로비·배속은 전체 화면에서 찾습니다)"
+        }
         saveInfo = TextView(this).apply {
             setTextColor(Color.parseColor("#FF8C9BA6")); textSize = 12f
-            text = "보스(로비)를 고르고 [등록] 을 누르세요. 보스마다 기본 1장 + 보조 1장까지 등록되고, " +
-                    "더 등록하면 보조 사진이 새 사진으로 바뀝니다. (기본 사진은 그대로)\n" +
-                    "• 공통로비1·2·3: 판이 끝난 '종료!' 화면 등 3가지 — 칸마다 따로 등록합니다.\n" +
-                    "• 1배속상태·2배속상태: 화면의 배속 표시(자동 인식용) — '배속 자동 인식' 을 켰을 때만 쓰입니다. 태초/침공을 따로 등록하세요.\n" +
-                    "• 📐 인식위치(맨 아래): 사진이 아니라 '보스가 나오는 자리'를 등록합니다. 전체보스(태초·침공 일반 보스) · 시공보스(침공 특수보스 3종) 두 곳이고, " +
-                    "보스는 이 위치 안에서만 인식합니다. 처음 설치하면 내 기기용 기본 위치가 이미 잡혀 있으니, 안 맞을 때만 바꾸세요. 보스 그림보다 넉넉하게 감싸 주세요. (로비·배속은 전체 화면에서 찾습니다)"
-            setPadding(0, dp(6), 0, 0)
+            text = "보스만 네모로 감싸고 이름을 고른 뒤 [등록]   더보기 ▾"
+            setPadding(0, dp(6), 0, dp(2))
+            setOnClickListener {
+                val open = more.visibility != View.VISIBLE
+                more.visibility = if (open) View.VISIBLE else View.GONE
+                text = "보스만 네모로 감싸고 이름을 고른 뒤 [등록]   " + if (open) "접기 ▴" else "더보기 ▾"
+            }
         }
         col.addView(saveInfo)
+        col.addView(more)
 
         val btns = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         btns.addView(Button(this).apply {
@@ -474,7 +477,8 @@ class CropView(ctx: Context, private val bmp: Bitmap, private val onChange: () -
     private var panY = 0f
 
     /** 자를 영역 (사진 좌표, 0~1 비율) */
-    private val crop = RectF(0.4f, 0.25f, 0.6f, 0.33f)
+    // 처음 등록할 때는 손으로 잡기 쉽게 크게 시작한다 (가로 60% × 세로 30%) — 그다음부터는 지난번 네모를 기억한다
+    private val crop = RectF(0.2f, 0.22f, 0.8f, 0.52f)
 
     private val dim = Paint().apply { color = Color.parseColor("#99000000") }
     private val border = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -642,7 +646,9 @@ class CropView(ctx: Context, private val bmp: Bitmap, private val onChange: () -
         val ac = accent ?: Color.parseColor("#F39C12")
         border.color = ac; handle.color = ac
         canvas.drawRect(r, border)
-        for ((x, y) in corners(r)) canvas.drawCircle(x, y, dp(9f), handle)
+        for ((x, y) in corners(r)) canvas.drawCircle(x, y, dp(12f), handle)
+        // 변 가운데 작은 손잡이 — 한쪽 변만 늘리고 줄일 때
+        for ((x, y) in sides(r)) canvas.drawRoundRect(RectF(x - dp(8f), y - dp(8f), x + dp(8f), y + dp(8f)), dp(4f), dp(4f), handle)
         accentLabel?.let { drawTag(canvas, r, it, ac) }
         val px = cropRectInBitmap()
         canvas.drawText("${px.width().toInt()} × ${px.height().toInt()}", r.left, r.bottom + dp(16f), label)
@@ -651,6 +657,8 @@ class CropView(ctx: Context, private val bmp: Bitmap, private val onChange: () -
     }
 
     private fun corners(r: RectF) = listOf(r.left to r.top, r.right to r.top, r.left to r.bottom, r.right to r.bottom)
+    /** 변 가운데 (왼·오른·위·아래) */
+    private fun sides(r: RectF) = listOf(r.left to r.centerY(), r.right to r.centerY(), r.centerX() to r.top, r.centerX() to r.bottom)
 
     // ── 인식위치 표시 (v3.6) ──
     /** 다른 인식위치 한 곳 — 이름·색·화면 비율 네모 */
@@ -683,7 +691,10 @@ class CropView(ctx: Context, private val bmp: Bitmap, private val onChange: () -
         c.drawText(name, pill.centerX(), pill.centerY() - (fm.ascent + fm.descent) / 2f, tagText)
     }
 
-    private var drag = -1          // -1 없음, 0~3 모서리, 4 네모 이동, 5 사진 이동
+    private var drag = -1          // -1 없음, 0~3 모서리, 4 네모 이동, 5 사진 이동, 6~9 변(왼·오른·위·아래)
+    private var downX = 0f; private var downY = 0f
+    /** 이만큼 안 움직이고 떼면 '톡' 으로 본다 */
+    private val tapSlop by lazy { android.view.ViewConfiguration.get(context).scaledTouchSlop.toFloat() }
     private var lastX = 0f; private var lastY = 0f
     private var multiTouch = false
 
@@ -701,8 +712,13 @@ class CropView(ctx: Context, private val bmp: Bitmap, private val onChange: () -
         when (ev.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 multiTouch = false
-                lastX = ev.x; lastY = ev.y
-                drag = corners(r).indexOfFirst { (x, y) -> abs(ev.x - x) < dp(28f) && abs(ev.y - y) < dp(28f) }
+                lastX = ev.x; lastY = ev.y; downX = ev.x; downY = ev.y
+                // 모서리 점은 넉넉하게(40dp) 잡힌다
+                drag = corners(r).indexOfFirst { (x, y) -> abs(ev.x - x) < dp(40f) && abs(ev.y - y) < dp(40f) }
+                if (drag < 0) {
+                    val s = sides(r).indexOfFirst { (x, y) -> abs(ev.x - x) < dp(32f) && abs(ev.y - y) < dp(32f) }
+                    if (s >= 0) drag = 6 + s
+                }
                 if (drag < 0 && r.contains(ev.x, ev.y)) drag = 4
                 if (drag < 0) {
                     if (zoom > 1.01f) drag = 5          // 확대 중이면 사진을 움직인다
@@ -721,12 +737,16 @@ class CropView(ctx: Context, private val bmp: Bitmap, private val onChange: () -
                 val dx = (ev.x - lastX) / imgRect.width()
                 val dy = (ev.y - lastY) / imgRect.height()
                 lastX = ev.x; lastY = ev.y
-                val minW = dp(12f) / imgRect.width(); val minH = dp(12f) / imgRect.height()
+                val minW = dp(24f) / imgRect.width(); val minH = dp(24f) / imgRect.height()
                 when (drag) {
                     0 -> { crop.left = (crop.left + dx).coerceIn(0f, crop.right - minW); crop.top = (crop.top + dy).coerceIn(0f, crop.bottom - minH) }
                     1 -> { crop.right = (crop.right + dx).coerceIn(crop.left + minW, 1f); crop.top = (crop.top + dy).coerceIn(0f, crop.bottom - minH) }
                     2 -> { crop.left = (crop.left + dx).coerceIn(0f, crop.right - minW); crop.bottom = (crop.bottom + dy).coerceIn(crop.top + minH, 1f) }
                     3 -> { crop.right = (crop.right + dx).coerceIn(crop.left + minW, 1f); crop.bottom = (crop.bottom + dy).coerceIn(crop.top + minH, 1f) }
+                    6 -> crop.left = (crop.left + dx).coerceIn(0f, crop.right - minW)
+                    7 -> crop.right = (crop.right + dx).coerceIn(crop.left + minW, 1f)
+                    8 -> crop.top = (crop.top + dy).coerceIn(0f, crop.bottom - minH)
+                    9 -> crop.bottom = (crop.bottom + dy).coerceIn(crop.top + minH, 1f)
                     4 -> {
                         val w = crop.width(); val h = crop.height()
                         val nl = (crop.left + dx).coerceIn(0f, 1f - w)
@@ -738,6 +758,11 @@ class CropView(ctx: Context, private val bmp: Bitmap, private val onChange: () -
                 return true
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                // 확대 중에 네모 밖을 '톡' 누르면 (끌지 않고) 네모가 그 자리로 옮겨 간다
+                if (ev.actionMasked == MotionEvent.ACTION_UP && drag == 5 && !multiTouch &&
+                    abs(ev.x - downX) < tapSlop && abs(ev.y - downY) < tapSlop) {
+                    moveTo(ev.x, ev.y)
+                }
                 drag = -1
                 onChange()
                 return true

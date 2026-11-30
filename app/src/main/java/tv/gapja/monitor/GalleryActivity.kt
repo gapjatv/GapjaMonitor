@@ -42,6 +42,7 @@ class GalleryActivity : AppCompatActivity() {
         setContentView(scroll)
         UiInsets.apply(scroll)
 
+        col.addView(UiInsets.backButton(this))
         col.addView(TextView(this).apply {
             text = "저장된 보스 사진"
             setTextColor(Color.parseColor("#FF1ABC9C")); textSize = 20f

@@ -53,6 +53,8 @@ class MainActivity : AppCompatActivity() {
     private var modeBtn: Button? = null
     private var sourceView: TextView? = null
     private var snapsBtn: Button? = null
+    /** 처음 준비 — 권한 2가지 상태 (다른 앱 위에 표시 · 접근성) */
+    private var permView: TextView? = null
     private var methodView: TextView? = null
     private var projBtn: Button? = null
     private var a11yBtn: Button? = null
@@ -420,6 +422,27 @@ class MainActivity : AppCompatActivity() {
             }
         ))
 
+        // ── 처음 준비: 권한 2가지 ──
+        col.addView(h("처음 준비 — 권한 2가지"))
+        permView = TextView(this).apply {
+            setTextColor(Color.WHITE); textSize = 13f
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            setBackgroundColor(CARD)
+            setLineSpacing(0f, 1.3f)
+        }
+        col.addView(permView)
+        col.addView(row(
+            btn("① 다른 앱 위에 표시", "#8E44AD") {
+                if (OverlayService.canDraw(this)) toast("이미 켜져 있습니다")
+                else startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+            },
+            btn("② 접근성", "#8E44AD") { showA11yGuide() }
+        ))
+        col.addView(body("접근성 목록에서 '운빨보스알림' 이 회색이라 안 눌리면: 회색 운빨보스알림을 한 번 누르고 [확인] → " +
+                "휴대폰 설정 → 애플리케이션 → 운빨보스알림 → 오른쪽 위 ⋮ → '제한된 설정 허용' → 다시 접근성에서 켜기. " +
+                "(플레이스토어 밖에서 받은 앱이라 휴대폰이 한 번 막아 둔 것이고, 고장이 아닙니다)"))
+        col.addView(btn("🔋 접근성이 자꾸 꺼질 때 — 배터리 절전에서 빼기", "#2A3644") { openBatterySettings() })
+
         // ── 인식 방식: 화면 공유 / 접근성 ──
         col.addView(h("인식 방식"))
         methodView = TextView(this).apply {
@@ -449,6 +472,18 @@ class MainActivity : AppCompatActivity() {
         }
         col.addView(findGameBtn)
         col.addView(btn("🖥 화면 진단 (안 보일 때 로그로 확인)", "#2A3644") { diagnoseDisplays() }.also { diagBtn = it })
+
+        // ── 사진 등록: 캡처함 · 저장된 보스 사진 (모드·배속 위) ──
+        col.addView(h("사진 등록 (캡처함 · 저장된 보스 사진)"))
+        col.addView(body("[시작] → 게임 위 [보스설정 → 보스캡처] 로 보스·로비·배속 화면을 찍어 등록하세요. " +
+                "내가 등록한 사진은 기본 사진보다 먼저 쓰입니다."))
+        snapsBtn = btn("", "#16A085") { startActivity(Intent(this, SnapsActivity::class.java)) }
+        col.addView(snapsBtn)
+        col.addView(btn("🖼 저장된 보스 사진 · 로비 화면 보기", "#2980B9") {
+            startActivity(Intent(this, GalleryActivity::class.java))
+        })
+        col.addView(check("캡처하면 바로 자르기 화면 열기  (끄면 캡처함에 저장만 하고 게임에 머묾 · 게임 튕김 방지)",
+            Prefs.cropRightAway(this)) { Prefs.setCropRightAway(this, it) })
 
         // ── 모드 · 배속 (PC판처럼 버튼 하나씩) ──
         col.addView(h("모드 · 배속"))
@@ -581,10 +616,6 @@ class MainActivity : AppCompatActivity() {
         col.addView(sourceView)
         sourceBtn = btn("", "#8E44AD") { askTemplateSource() }
         col.addView(sourceBtn)
-        snapsBtn = btn("", "#16A085") { startActivity(Intent(this, SnapsActivity::class.java)) }
-        col.addView(snapsBtn)
-        col.addView(check("캡처하면 바로 자르기 화면 열기  (끄면 캡처함에 저장만 하고 게임에 머묾 · 게임 튕김 방지)",
-            Prefs.cropRightAway(this)) { Prefs.setCropRightAway(this, it) })
         col.addView(row(
             btn("📦 지금 백업", "#2C3E50") {
                 val n = Backup.saveAll(this)
@@ -607,9 +638,6 @@ class MainActivity : AppCompatActivity() {
             setLineSpacing(0f, 1.3f)
         }
         col.addView(resView)
-        col.addView(btn("🖼 저장된 보스 사진 · 로비 화면 보기", "#2980B9") {
-            startActivity(Intent(this, GalleryActivity::class.java))
-        })
         addBtn = btn("", "#34495E") { addPictures() }
         col.addView(addBtn)
         addWhereBtn = btn("", "#2A3644") {
@@ -955,9 +983,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startCapture() {
-        if (templates.count() == 0) {
-            toast("인식용 보스 사진이 없습니다. 고급 설정에서 PNG를 추가해 주세요"); return
-        }
+        // 사진이 하나도 없어도 시작한다 — 시작해야 게임 위 [보스설정 → 보스캡처] 로 사진을 찍을 수 있다
+        val noPhotos = templates.count() == 0
         if (!OverlayService.canDraw(this)) {
             toast("게임 위에 사진을 띄우려면 '다른 앱 위에 표시'를 허용해 주세요")
             startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
@@ -966,14 +993,71 @@ class MainActivity : AppCompatActivity() {
         }
         if (Prefs.useA11y(this)) {
             // 접근성 방식 — 확인창 없이 바로 시작
-            if (!BossA11yService.isOn(this) || BossA11yService.instance == null) { showA11yGuide(); return }
+            if (!BossA11yService.isOn(this)) { showA11yGuide(); return }
+            // 설정에는 켜져 있는데 실제로는 멈춰 있는 경우 (앱 강제 종료·절전·업데이트 뒤) — 껐다 켜야 다시 붙는다
+            if (BossA11yService.instance == null) { showA11yStuck(); return }
             CaptureService.startA11y(this, GameMode.from(Prefs.mode(this)),
                 Prefs.downscale(this), Prefs.intervalMs(this))
-            Toast.makeText(this, "감시를 시작했습니다. 게임을 켜세요", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this,
+                if (noPhotos) "감시를 시작했습니다. 게임 위 [보스설정 → 보스캡처] 로 보스 사진을 등록하세요"
+                else "감시를 시작했습니다. 게임을 켜세요", Toast.LENGTH_LONG).show()
             moveTaskToBack(true)
             return
         }
+        if (noPhotos) toast("아직 등록된 사진이 없어요. 시작한 뒤 게임 위 [보스설정 → 보스캡처] 로 등록하세요")
         projectionLauncher.launch(CaptureService.captureIntent(this))
+    }
+
+    /**
+     * 접근성이 설정에는 켜져 있는데 실제로는 멈춘 상태.
+     * 안드로이드는 앱이 강제 종료되거나(앱 정보 → 강제 중지, 절전이 앱을 재움, 앱 업데이트 직후 등)
+     * 접근성 서비스가 한 번 끊기면, 스위치는 '켜짐' 으로 남겨 둔 채 다시 붙여 주지 않는 경우가 있다.
+     * 앱이 스스로 다시 켤 방법은 없어서(보안상 막혀 있음) 사용자가 한 번 껐다 켜야 한다.
+     */
+    private fun showA11yStuck() {
+        androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle("접근성을 한 번 껐다 켜 주세요")
+            .setMessage(
+                "접근성 스위치는 켜져 있는데, 휴대폰이 운빨보스알림을 잠시 멈춰 둔 상태예요. " +
+                "(앱 강제 종료 · 배터리 절전 · 업데이트 뒤에 가끔 생깁니다)\n\n" +
+                "1. [접근성 설정 열기] → '설치된 앱' → '운빨보스알림'\n" +
+                "2. 스위치를 껐다가 다시 켭니다\n" +
+                "3. 돌아와서 [시작]\n\n" +
+                "자주 생기면 메인 화면 '🔋 배터리 절전에서 빼기' 를 해 두세요."
+            )
+            .setPositiveButton("접근성 설정 열기") { _, _ ->
+                try { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) } catch (_: Exception) {}
+            }
+            .setNeutralButton("화면 공유로 시작") { _, _ ->
+                Prefs.setUseA11y(this, false); refresh()
+                projectionLauncher.launch(CaptureService.captureIntent(this))
+            }
+            .setNegativeButton("닫기", null)
+            .show()
+    }
+
+    /**
+     * 배터리 절전 예외 설정 화면을 연다.
+     * 절전이 앱을 재우면 접근성이 '켜짐' 으로 남은 채 멈출 수 있다. 권한 없이 설정 화면만 열어 준다.
+     */
+    private fun openBatterySettings() {
+        androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle("배터리 절전에서 빼기")
+            .setMessage(
+                "휴대폰이 배터리를 아끼려고 운빨보스알림을 재우면 접근성이 멈출 수 있어요.\n\n" +
+                "• 갤럭시: [설정 열기] → 운빨보스알림 → 배터리 → '제한 없음'\n" +
+                "   (또는 설정 → 배터리 → 백그라운드 사용 제한 → '절전 예외 앱' 에 운빨보스알림 추가)\n" +
+                "• 그 밖의 폰: 목록에서 운빨보스알림을 찾아 '최적화 안 함' 으로 바꿉니다."
+            )
+            .setPositiveButton("설정 열기") { _, _ ->
+                try {
+                    startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+                } catch (_: Exception) {
+                    try { startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) } catch (_: Exception) {}
+                }
+            }
+            .setNegativeButton("닫기", null)
+            .show()
     }
 
     /**
@@ -982,11 +1066,13 @@ class MainActivity : AppCompatActivity() {
      */
     private fun showA11yGuide() {
         androidx.appcompat.app.AlertDialog.Builder(this)
-            .setTitle("접근성 켜기 (확인창 없이 시작)")
+            .setTitle("접근성 켜기")
             .setMessage(
-                "1. [접근성 설정 열기] → '설치된 앱' (또는 '다운로드한 앱') → '운빨보스알림' → 사용 켜기\n\n" +
-                "2. '제한된 설정' 이라며 켜지지 않으면:\n" +
-                "   [앱 정보 열기] → 오른쪽 위 ⋮ → '제한된 설정 허용' → 다시 1번\n\n" +
+                "1. [접근성 설정 열기] → '설치된 앱' (또는 '다운로드한 앱') → '운빨보스알림' → 켜기\n\n" +
+                "⚠ '운빨보스알림' 이 회색이라 안 눌리면 (처음엔 대부분 이래요):\n" +
+                "   ① 회색 운빨보스알림을 한 번 누르고 뜨는 창에서 [확인]\n" +
+                "   ② [앱 정보 열기] → 오른쪽 위 ⋮ → '제한된 설정 허용'\n" +
+                "   ③ 다시 1번\n\n" +
                 "켜 두면 다음부터 [시작] 할 때 '화면을 공유하시겠습니까?' 창이 뜨지 않습니다. " +
                 "화면은 폰 안에서만 보스와 비교하고 어디로도 보내지 않습니다.\n\n" +
                 "※ 안드로이드가 화면 찍는 간격을 제한해서 화면 공유 방식보다 조금 느립니다 (약 0.4초마다)."
@@ -1032,6 +1118,15 @@ class MainActivity : AppCompatActivity() {
                 "내가 등록한 사진: ${Prefs.userTemplates(this).size}장 · ${m.label} 등록 현황 $done/${targets.size}"
         val a11y = Prefs.useA11y(this)
         val a11yOn = BossA11yService.isOn(this)
+        val a11yLive = BossA11yService.instance != null
+        val canDraw = OverlayService.canDraw(this)
+        permView?.text =
+            (if (canDraw) "✔ ① 다른 앱 위에 표시 — 켜짐" else "✖ ① 다른 앱 위에 표시 — 꺼짐 (게임 위에 보스 사진을 띄우는 데 필요)") + "\n" +
+            when {
+                a11yOn && a11yLive -> "✔ ② 접근성 — 켜짐"
+                a11yOn -> "⚠ ② 접근성 — 켜져 있지만 멈춘 상태 → 접근성에서 껐다가 다시 켜 주세요"
+                else -> "✖ ② 접근성 — 꺼짐 (게임 화면에서 보스를 찾는 데 필요)"
+            }
         projBtn?.setBackgroundColor(Color.parseColor(if (!a11y) "#1ABC9C" else "#3C4B5A"))
         a11yBtn?.setBackgroundColor(Color.parseColor(if (a11y) "#1ABC9C" else "#3C4B5A"))
         a11yOnBtn?.visibility = if (a11y && !a11yOn) View.VISIBLE else View.GONE

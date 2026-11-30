@@ -40,6 +40,7 @@ class AnalysisActivity : AppCompatActivity() {
             setBackgroundColor(Color.parseColor("#FF18222C"))
             setPadding(dp(14), dp(14), dp(14), dp(14))
         }
+        col.addView(UiInsets.backButton(this))
         col.addView(TextView(this).apply {
             text = "📊 판별 기록 분석"
             setTextColor(Color.parseColor("#FF1ABC9C")); textSize = 19f

@@ -84,6 +84,9 @@ object Bus {
         /** 지금 모드 (오버레이 제목에 쓴다) */
     @Volatile var mode: tv.gapja.monitor.core.GameMode = tv.gapja.monitor.core.GameMode.INVASION
 
+    /** 지금 게임 배속 (1 또는 2) — [보스설정] 아래 작은 글씨에 쓴다 (v4.4) */
+    @Volatile var speed: Int = 2
+
     var onLog: ((String) -> Unit)? = null
 
     /** 게임 창이 있는 화면 번호와 앱 이름 (뮤뮤 탭 대응) */

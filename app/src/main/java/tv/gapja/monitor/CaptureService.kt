@@ -264,6 +264,7 @@ class CaptureService : Service() {
         Bus.onState(session, seq)
         OverlayService.start(this)
         currentSpeed = if (Prefs.speedLock(this)) 2 else 1
+        Bus.speed = currentSpeed
         lobbyNextCheck = 0L; lobbyQuietUntil = 0L; inLobby = false
         lastNoticeLobby = null
         paused = false; Bus.paused = false
@@ -874,6 +875,8 @@ class CaptureService : Service() {
         }
         if (newSpeed != currentSpeed) {
             currentSpeed = newSpeed
+            Bus.speed = newSpeed
+            Bus.settingsChanged()
             Bus.log(if (newSpeed == 2) "⏩ [게임 속도 감지] 2배속 (2x ${pct(s2)} / 1x ${pct(s1)})"
                     else "▶️ [게임 속도 감지] 1배속 (1x ${pct(s1)} / 2x ${pct(s2)})")
         }
@@ -1379,6 +1382,7 @@ class CaptureService : Service() {
         warns.clear()
         speaker.clearQueue()
         currentSpeed = if (Prefs.speedLock(this)) 2 else 1
+        Bus.speed = currentSpeed
         Bus.onState(session, seq)
     }
 

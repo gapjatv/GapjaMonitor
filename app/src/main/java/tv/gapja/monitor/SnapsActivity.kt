@@ -50,6 +50,7 @@ class SnapsActivity : AppCompatActivity() {
 
     private fun build() {
         col.removeAllViews()
+        col.addView(UiInsets.backButton(this))
         val files = Snaps.list(this)
         col.addView(TextView(this).apply {
             text = "📸 캡처함  ·  ${files.size}장"

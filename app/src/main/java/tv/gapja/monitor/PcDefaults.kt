@@ -160,9 +160,9 @@ object PcDefaults {
     /** 태초 모드에서 개별 시간을 쓰는 보스 */
     val WARN_SPECIAL_NORMAL_LIST: List<String> = listOf("사신", "매지션", "반파이어", "히든보스")
 
-    /** 침공 모드에서 개별 시간을 쓰는 보스 */
+    /** 침공 모드에서 개별 시간을 쓰는 보스 (반파이어는 태초에만 나와서 뺀다) */
     val WARN_SPECIAL_INVASION_LIST: List<String> =
-        listOf("사신", "매지션", "반파이어", "히든보스", "악마 모노폴리", "쌍둥이 슬라임", "거대 전기로봇")
+        listOf("사신", "매지션", "히든보스", "악마 모노폴리", "쌍둥이 슬라임", "거대 전기로봇")
 
     val WARN_SPECIAL_NORMAL: Map<String, Int> = mapOf(
         "사신" to 115, "매지션" to 115, "반파이어" to 115, "히든보스" to 3

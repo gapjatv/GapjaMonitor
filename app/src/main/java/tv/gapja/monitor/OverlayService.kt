@@ -452,12 +452,59 @@ class OverlayService : Service() {
     // ── [보스설정] 버튼 (누르면 보스캡처 · 위치조절 · 보스리셋 · 음성만 · 홈앱이동 · 종료) ─────────────
 
     private var chipMain: TextView? = null
+    /** [보스설정] 바로 아래 작은 글씨 — 지금 모드·배속 (예: 태초 · 2배). 보스가 인식된 뒤에만 보인다 */
+    private var chipModeTag: TextView? = null
+    /** 처음(한 번도 옮기기 전) 눈에 띄게 깜박이는 효과 */
+    private var chipPulse: android.animation.ObjectAnimator? = null
     private var chipMenu: LinearLayout? = null
     private val chipMenuBtns = ArrayList<TextView>()
     private var chipScaleApplied = -1
 
     /** 1분 동안 안 쓰면 버튼을 흐리게 해서 게임 중에 덜 거슬리게 한다 */
-    private val fadeRunnable = Runnable { chip?.animate()?.alpha(IDLE_ALPHA)?.setDuration(600)?.start() }
+    private val fadeRunnable = Runnable {
+        // 아직 한 번도 옮기지 않아 강조 중이면 흐리게 하지 않는다 (처음 쓰는 사람이 버튼을 찾을 수 있게)
+        if (Prefs.chipMoved(this)) chip?.animate()?.alpha(IDLE_ALPHA)?.setDuration(600)?.start()
+    }
+
+    /**
+     * [보스설정] 버튼 강조 (v4.4).
+     * 처음 설치하면 버튼이 눈에 안 띌 수 있어서, 한 번이라도 옮기기 전까지는
+     * 빨간 바탕 + 흰 굵은 글씨 + 흰 테두리로 천천히 깜박인다. 옮기면 평소 모양(검은 반투명)으로 돌아간다.
+     */
+    private fun applyChipHighlight(on: Boolean) {
+        val b = chipMain ?: return
+        val bg = b.background as? GradientDrawable ?: return
+        chipPulse?.cancel(); chipPulse = null
+        b.alpha = 1f
+        if (on) {
+            bg.setColor(Color.parseColor("#F2E53935"))
+            bg.setStroke(dp(2), Color.WHITE)
+            chipPulse = android.animation.ObjectAnimator.ofFloat(b, View.ALPHA, 1f, 0.45f).apply {
+                duration = 700
+                repeatCount = android.animation.ValueAnimator.INFINITE
+                repeatMode = android.animation.ValueAnimator.REVERSE
+                start()
+            }
+        } else {
+            bg.setColor(Color.parseColor("#B3000000"))
+            bg.setStroke(dp(1), Color.parseColor("#801ABC9C"))
+        }
+    }
+
+    /** [보스설정] 아래 모드·배속 글씨 — 보스 인식 중이고 메뉴가 닫혀 있을 때만 보인다 */
+    private fun syncModeTag() {
+        val t = chipModeTag ?: return
+        val show = Bus.running && Bus.activated.isNotEmpty() && chipMenu?.visibility != View.VISIBLE
+        val inv = Bus.mode == tv.gapja.monitor.core.GameMode.INVASION
+        val sp = if (Prefs.speedLock(this)) (if (inv) 1 else 2)
+                 else (if (inv) Bus.speed else max(2, Bus.speed))
+        val txt = "${Bus.mode.label},${sp}배속"
+        if (t.text != txt) t.text = txt
+        val vis = if (show) View.VISIBLE else View.GONE
+        if (t.visibility != vis) t.visibility = vis
+        // 보스 인식 뒤 게임 중에는 버튼 글자를 '설정' 으로 줄인다 (그 밖에는 '보스설정' 그대로)
+        if (show && chipMain?.text != "설정") chipMain?.text = "설정"
+    }
 
     private fun wakeChip() {
         chip?.animate()?.cancel()
@@ -474,6 +521,7 @@ class OverlayService : Service() {
         }
         val mainBtn = TextView(uiCtx).apply {
             text = "보스설정"
+            setSingleLine(true)
             setTextColor(Color.WHITE)
             setTypeface(typeface, Typeface.BOLD)
             gravity = Gravity.CENTER
@@ -485,6 +533,18 @@ class OverlayService : Service() {
         }
         chipMain = mainBtn
         box.addView(mainBtn)
+        // 지금 모드·배속 (작은 글씨) — 버튼과 같은 창이라 버튼이 흐려지면 같이 흐려진다
+        val modeTag = TextView(uiCtx).apply {
+            setSingleLine(true)
+            setTextColor(Color.parseColor("#F2FFFFFF"))
+            gravity = Gravity.CENTER
+            setShadowLayer(dp(2).toFloat(), 0f, 0f, Color.BLACK)
+            setPadding(0, dp(1), 0, 0)
+            visibility = View.GONE
+        }
+        chipModeTag = modeTag
+        box.addView(modeTag, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
         val menu = LinearLayout(uiCtx).apply {
             orientation = LinearLayout.VERTICAL
@@ -503,6 +563,7 @@ class OverlayService : Service() {
             setOnClickListener {
                 wakeChip()
                 menu.visibility = View.GONE
+                syncModeTag()
                 action()
             }
         }
@@ -554,8 +615,9 @@ class OverlayService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = Prefs.chipX(this@OverlayService, sw - dp(110))
-            y = Prefs.chipY(this@OverlayService, dp(64))
+            // 처음에는 화면 왼쪽 위, 위에서 약 2cm 아래 (2cm ≈ 126dp). 옮기면 그 자리를 기억한다
+            x = Prefs.chipX(this@OverlayService, dp(8))
+            y = Prefs.chipY(this@OverlayService, dp(126))
         }
 
         // [보스설정] 버튼: 짧게 누르면 메뉴 열기/닫기, 끌면 위치 이동
@@ -577,10 +639,15 @@ class OverlayService : Service() {
                     true
                 }
                 MotionEvent.ACTION_UP -> {
-                    if (moved) Prefs.setChipPos(this, lp.x, lp.y)
-                    else {
+                    if (moved) {
+                        val first = !Prefs.chipMoved(this)
+                        Prefs.setChipPos(this, lp.x, lp.y)
+                        // 처음 한 번 옮기면 강조를 끄고 평소 모양으로
+                        if (first) { Prefs.setChipMoved(this, true); applyChipHighlight(false) }
+                    } else {
                         refreshMenu()
                         menu.visibility = if (menu.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+                        syncModeTag()
                     }
                     wakeChip()
                     true
@@ -593,6 +660,8 @@ class OverlayService : Service() {
             addFailed = true
             lastAddError = "${e.javaClass.simpleName}: ${e.message}"
         }
+        if (!Prefs.chipMoved(this)) applyChipHighlight(true)
+        syncModeTag()
         wakeChip()
     }
 
@@ -644,6 +713,7 @@ class OverlayService : Service() {
             Bus.paused -> "보스설정 · ⏸"
             else -> "보스설정"
         }
+        syncModeTag()
     }
 
     /** [시작] 게임 화면에서 바로 감시를 시작한다 (화면 공유 동의 창만 한 번 뜬다) */
@@ -682,6 +752,7 @@ class OverlayService : Service() {
             textSize = 13f * k
             setPadding((dp(12) * k).toInt(), (dp(7) * k).toInt(), (dp(12) * k).toInt(), (dp(7) * k).toInt())
         }
+        chipModeTag?.textSize = 10f * k
         for (b in chipMenuBtns) {
             b.textSize = 13f * k
             b.setPadding((dp(10) * k).toInt(), (dp(8) * k).toInt(), (dp(10) * k).toInt(), (dp(8) * k).toInt())
@@ -1148,19 +1219,17 @@ class OverlayService : Service() {
                         Toast.makeText(this, "화면을 찍지 못했습니다. 다시 눌러 주세요", Toast.LENGTH_SHORT).show()
                     } else if (!Prefs.cropRightAway(this)) {
                         // 기본: 저장만 하고 게임에 그대로 머문다 (게임이 튕기지 않게)
+                        // 로딩 화면 없이 뒤에서 저장하고, 끝나면 로비 안내처럼 '저장함' 만 짧게 띄운다 (v4.4)
                         val mode = Bus.mode
                         val hint = Bus.activated.lastOrNull()
-                        showLoading("📸 캡처 저장 중…")
                         Thread {
                             val f = Snaps.save(this, bmp, mode, hint)
                             Backup.saveFullScreen(this, bmp, "캡처")
                             val n = Snaps.count(this)
                             bmp.recycle()
                             main.post {
-                                hideLoading()
                                 if (f != null) {
-                                    showLoading("📸 캡처함에 저장 ($n 장)", spinner = false)
-                                    main.postDelayed({ hideLoading() }, 1100)
+                                    showNotice("저장함")
                                     Bus.log("📸 캡처를 저장했습니다 (캡처함 ${n}장). 판이 끝나면 메인 화면 [📸 캡처함] 에서 잘라 등록하세요.")
                                 } else {
                                     Toast.makeText(this, "캡처를 저장하지 못했습니다", Toast.LENGTH_SHORT).show()
@@ -1351,7 +1420,21 @@ class OverlayService : Service() {
                 else Prefs.remainEnabled(this)
         val want = featureOn &&
                 ((real.isNotEmpty() && !Prefs.voiceOnly(this)) || editing)
-        if (!want) { removeRemain(); return }
+        if (!want) {
+            // [위치조절] 을 끝냈을 때 예시만 보이던 창은 뚝 사라지지 않고 천천히 흐려진다 (보스 사진 줄과 같은 2초)
+            val ev = remain
+            if (ev != null && remainShownEditing && !remainFadeRunning) {
+                remainFadeRunning = true
+                remainShownEditing = false
+                ev.update(remainShownItems, false)
+                applyRemainTouchMode()
+                ev.animate().cancel()
+                ev.animate().alpha(0f).setDuration(PREVIEW_FADE_MS).withEndAction {
+                    if (remainFadeRunning) removeRemain()
+                }.start()
+            } else if (!remainFadeRunning) removeRemain()
+            return
+        }
         val items = if (real.isNotEmpty()) real else remainSample()
         var created = false
         if (remain == null) { buildRemain(); created = true }
@@ -1407,8 +1490,8 @@ class OverlayService : Service() {
         if (saved != null) {
             x = saved[0]; y = saved[1]; w = dp(saved[2]); h = dp(saved[3])
         } else {
-            // 처음에는 화면 위쪽 가운데에 가로 한 줄 (사진 4장)
-            w = dp(4 * 56 + 3 * 3 + 20); h = dp(56 + 20)
+            // 처음에는 화면 위쪽 가운데에 2×2 (위 2마리 · 아래 2마리), 사진은 조금 크게 (한 장 68dp)
+            w = dp(2 * 68 + 3 + 20); h = dp(2 * 68 + 3 + 20 + 25)
             x = max(0, (sw - w) / 2); y = (sh * 0.18f).toInt()
         }
         val minW = dp(56); val minH = dp(56)
@@ -1554,6 +1637,7 @@ class OverlayService : Service() {
     }
 
     override fun onDestroy() {
+        chipPulse?.cancel(); chipPulse = null
         try { sampleSpeaker?.release() } catch (_: Exception) {}
         sampleSpeaker = null
         main.removeCallbacks(fadeRunnable)
@@ -1846,6 +1930,15 @@ class RemainView(ctx: Context) : View(ctx) {
     private val handleRim = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE; color = Color.WHITE; strokeWidth = dp(1.5f)
     }
+    // 이름표 — [인식위치] 박스처럼 위쪽 선 가운데에 붙는다 (선이 이름표 뒤로 지나간다)
+    private val pillFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL; color = Color.parseColor("#F0101A24") }
+    private val pillLine = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = dp(1.5f); color = editColor }
+    private val pillText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE; textSize = dp(12f); typeface = Typeface.DEFAULT_BOLD; textAlign = Paint.Align.CENTER
+    }
+
+    /** 조절 중 테두리의 위쪽 선 (이름표가 잘리지 않게 조금 내려 그린다) */
+    private val editTop get() = dp(12f)
 
     fun update(items: List<String>, editing: Boolean) {
         if (items.size != this.items.size) snapNext = true   // 장수가 달라지면 새로 배치
@@ -1857,7 +1950,9 @@ class RemainView(ctx: Context) : View(ctx) {
     private fun computeTargets(): List<FloatArray> {
         val n = items.size
         if (n == 0 || width <= 0 || height <= 0) return emptyList()
-        val iw = width - pad * 2; val ih = height - pad * 2
+        // 조절 중에는 위쪽 이름표 자리만큼 사진을 아래로 내린다
+        val top = if (editing) editTop + dp(13f) else pad
+        val iw = width - pad * 2; val ih = height - pad - top
         fun dFor(c: Int): Float {
             val rows = (n + c - 1) / c
             return min((iw - (c - 1) * gap) / c, (ih - (rows - 1) * gap) / rows)
@@ -1883,7 +1978,7 @@ class RemainView(ctx: Context) : View(ctx) {
             val rowW = inRow * d + (inRow - 1) * gap
             out.add(floatArrayOf(
                 pad + (iw - rowW) / 2f + c * (d + gap),
-                pad + (ih - gridH) / 2f + r * (d + gap),
+                top + (ih - gridH) / 2f + r * (d + gap),
                 d
             ))
         }
@@ -1892,9 +1987,9 @@ class RemainView(ctx: Context) : View(ctx) {
 
     // ── 조절 점 (BossStripView 와 같은 8개) ──
     private fun handlePoints(): List<Pair<Int, Pair<Float, Float>>> {
-        val l = pad / 2f; val t = pad / 2f
+        val l = pad / 2f; val t = editTop
         val r = width - pad / 2f; val b = height - pad / 2f
-        val cx = width / 2f; val cy = height / 2f
+        val cx = width / 2f; val cy = (t + b) / 2f
         val L = BossStripView.H_LEFT; val R = BossStripView.H_RIGHT
         val T = BossStripView.H_TOP; val B = BossStripView.H_BOTTOM
         return listOf(
@@ -1942,12 +2037,22 @@ class RemainView(ctx: Context) : View(ctx) {
             }
         }
         if (editing) {
-            canvas.drawRoundRect(RectF(pad / 2f, pad / 2f, width - pad / 2f, height - pad / 2f),
+            canvas.drawRoundRect(RectF(pad / 2f, editTop, width - pad / 2f, height - pad / 2f),
                 dp(10f), dp(10f), editPaint)
             for ((_, p) in handlePoints()) {
                 canvas.drawCircle(p.first, p.second, dp(8f), handlePaint)
                 canvas.drawCircle(p.first, p.second, dp(8f), handleRim)
             }
+            // 이름표 "80R예상보스" — 위쪽 선 가운데
+            val label = "80R예상보스"
+            val tw = pillText.measureText(label)
+            val ph = dp(22f)
+            val cy = editTop
+            val pill = RectF(width / 2f - tw / 2f - dp(9f), cy - ph / 2f, width / 2f + tw / 2f + dp(9f), cy + ph / 2f)
+            canvas.drawRoundRect(pill, ph / 2f, ph / 2f, pillFill)
+            canvas.drawRoundRect(pill, ph / 2f, ph / 2f, pillLine)
+            val fm = pillText.fontMetrics
+            canvas.drawText(label, pill.centerX(), pill.centerY() - (fm.ascent + fm.descent) / 2f, pillText)
         }
         if (moving) postInvalidateOnAnimation()
     }
