@@ -12,6 +12,7 @@ import android.speech.tts.TextToSpeech
 import android.util.Log
 import java.io.File
 import java.util.Locale
+import tv.gapja.monitor.core.Predictor
 
 /**
  * 음성 안내.
@@ -45,7 +46,7 @@ class Speaker(private val ctx: Context) {
     private var player: MediaPlayer? = null
 
     /** 재생을 기다리는 MP3 (앞쪽이 먼저) — fallback 은 MP3 재생이 실패했을 때 대신 읽을 말 */
-    private class Item(val file: File, val fallback: String?)
+    private class Item(val file: File, val fallback: String?, val keep: Boolean = false)
     private val queue = ArrayDeque<Item>()
     private val lock = Any()
     private val handler = Handler(Looper.getMainLooper())
@@ -150,6 +151,86 @@ class Speaker(private val ctx: Context) {
         }
         Bus.log("🔈 [$name] 등록된 MP3 없음 → 내장 TTS 로 \"$text\" 읽기")
         say(text)
+    }
+
+    /**
+     * 침공 80R 예상보스 안내 (v4.7) — 저장된 보스 mp3 를 이어 붙여 알려준다. 퍼센트는 말하지 않는다.
+     *
+     *   [80라운드 예상보스는] + 남은 보스들(확률 높은 순) + [입니다] + 가장 유력한 보스 + [가장 높습니다]
+     *
+     * 이어 붙일 mp3 가 전부 있으면 mp3 로만 읽는다. (뮤뮤처럼 내장 TTS 가 안 되는 기기용)
+     * 하나라도 없으면: 내장 TTS 가 준비돼 있으면 같은 말을 TTS 로 읽고,
+     * 아니면 있는 조각만이라도 이어서 재생한다. (없는 조각은 로그에 남긴다)
+     */
+    fun sayRemaining(r: Predictor.ChanceResult) {
+        if (!Prefs.voiceEnabled(ctx)) return
+        val names = r.list.map { it.name }
+        if (names.isEmpty()) return
+
+        // 가장 유력한 보스 (공동 1위면 모두). 기록이 없거나 전부 같으면 말하지 않는다
+        val tops: List<String> =
+            if (!r.hasData) emptyList()
+            else {
+                val top = r.list.first()
+                val t = r.list.filter { top.pct - it.pct < 0.05 }.map { it.name }
+                if (t.size == names.size) emptyList() else t
+            }
+
+        // TTS 로 읽을 때의 문장 (퍼센트 없음)
+        val sentence = buildString {
+            append("80라운드 예상보스는 ${names.joinToString(", ")}입니다")
+            if (tops.isNotEmpty()) append(". ${tops.joinToString(", ")}${Predictor.iga(tops.last())} 가장 높습니다")
+        }
+
+        // 이어 붙일 조각: (파일, 못 틀었을 때 대신 읽을 말, 없을 때 로그에 쓸 이름)
+        data class Piece(val file: File?, val text: String, val label: String)
+        fun fixed(text: String) = Piece(File(voiceDir, "$text.mp3"), text, "$text.mp3")
+        fun boss(n: String) = Piece(bossVoiceFile(n), PcDefaults.VOICE_TEXT[n] ?: n, "$n 음성")
+
+        val pieces = ArrayList<Piece>()
+        pieces += fixed(PHRASE_REMAIN_INTRO)
+        names.forEach { pieces += boss(it) }
+        pieces += fixed(PHRASE_REMAIN_END)
+        if (tops.isNotEmpty()) {
+            tops.forEach { pieces += boss(it) }
+            pieces += fixed(PHRASE_REMAIN_TOP)
+        }
+
+        val ok = pieces.filter { it.file != null && it.file.exists() && it.file.length() > MIN_AUDIO_BYTES }
+        val missing = pieces.filter { p -> ok.none { it === p } }
+
+        if (missing.isEmpty()) {
+            Bus.log("🔊 [80R 예상보스] mp3 이어 붙여 재생 (조각 ${ok.size}개) — $sentence")
+            playChain(ok.map { Item(it.file!!, it.text, keep = true) })
+            return
+        }
+        val missText = missing.joinToString(", ") { it.label }.take(200)
+        if (ready && !initFailed) {
+            Bus.log("🔈 [80R 예상보스] 없는 mp3 조각이 있어 내장 TTS 로 읽습니다 — 없는 조각: $missText")
+            say(sentence)
+            return
+        }
+        if (ok.isNotEmpty()) {
+            Bus.log("⚠️ [80R 예상보스] 내장 TTS 를 쓸 수 없어 있는 mp3 조각만 이어서 재생합니다 — 없는 조각: $missText")
+            playChain(ok.map { Item(it.file!!, it.text, keep = true) })
+            return
+        }
+        Bus.log("⚠️ [80R 예상보스] 재생할 mp3 조각이 하나도 없습니다 — 없는 조각: $missText")
+        say(sentence)
+    }
+
+    /** 여러 mp3 를 빠짐없이 차례대로 재생한다 (줄이 길어도 조각을 버리지 않는다) */
+    private fun playChain(items: List<Item>) {
+        if (items.isEmpty()) return
+        if (Prefs.bossVolume(ctx) == 0) {
+            Bus.log("⚠️ 보스볼륨이 0% 라서 소리가 나지 않습니다. (위치조절 패널의 보스볼륨을 올려 주세요)")
+            return
+        }
+        synchronized(lock) {
+            for (item in items) queue.addLast(item)
+            // 재생 중이 아니면 맨 앞 조각부터 시작한다 (시작이 실패해도 playNext 가 다음 조각으로 넘어간다)
+            if (player == null) playNext()
+        }
     }
 
     /** 문장을 읽어준다 */
@@ -257,7 +338,12 @@ class Speaker(private val ctx: Context) {
             if (player != null) {
                 // 재생 중이면 끊지 않고 줄을 세운다 (너무 밀리면 오래된 것부터 버린다)
                 if (front) queue.addFirst(item) else queue.addLast(item)
-                while (queue.size > 6) queue.removeLast()
+                // v4.7: 이어 붙여 읽는 조각(keep)은 버리지 않는다 — 버릴 수 있는 것 중 가장 뒤의 것부터 버린다
+                while (queue.size > 6) {
+                    val idx = queue.indexOfLast { !it.keep }
+                    if (idx < 0) break
+                    queue.removeAt(idx)
+                }
                 return
             }
             startNow(item)
@@ -390,6 +476,11 @@ class Speaker(private val ctx: Context) {
         /** [보스별 음성 바꾸기] 로 지정한 경보 음성 */
         fun userAlarm(ctx: Context, boss: String): File =
             File(File(ctx.filesDir, "alarms_user").apply { mkdirs() }, "$boss.mp3")
+
+        /** 침공 80R 예상보스를 mp3 로 이어 붙일 때 쓰는 고정 문구 (파일 이름 = 문구 + ".mp3", assets/voices 에 넣는다) */
+        const val PHRASE_REMAIN_INTRO = "80라운드 예상보스는"
+        const val PHRASE_REMAIN_END = "입니다"
+        const val PHRASE_REMAIN_TOP = "가장 높습니다"
 
         /** 이보다 작은 mp3는 깨진 파일로 본다 (PC판에서 0바이트 파일로 생긴 문제 방지) */
         private const val MIN_AUDIO_BYTES = 800L

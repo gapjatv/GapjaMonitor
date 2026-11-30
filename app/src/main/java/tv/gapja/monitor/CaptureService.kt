@@ -1241,7 +1241,8 @@ class CaptureService : Service() {
                     (if (chances.basis == Predictor.BASIS_STATS) "합산 통계 침공 ${inv.games}판 기준 — "
                     else "누적 ${seq.games.size}판 기준 — ") + Predictor.chanceLog(chances))
             Bus.showRemaining(now, Prefs.remainShowSec(this) * 1000L)
-            speaker.say(Predictor.remainingSpeechWithChances(chances))
+            // v4.7: 저장된 보스 mp3 를 이어 붙여 알려 준다 (퍼센트는 말하지 않음) — 조각이 없으면 TTS
+            speaker.sayRemaining(chances)
         }, delayMs)
     }
 
