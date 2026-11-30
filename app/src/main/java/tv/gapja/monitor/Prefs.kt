@@ -160,6 +160,23 @@ object Prefs {
     fun setVoiceEnabled(ctx: Context, on: Boolean) =
         sp(ctx).edit().putBoolean("voice", on).apply()
 
+    /** 80라운드 안내 방식 (v4.8) — 침공 예상보스 이어 붙이기·태초 80R 에 적용 */
+    const val VOICE80_MP3 = "mp3"
+    const val VOICE80_TTS = "tts"
+
+    /**
+     * "mp3" = 저장된 mp3 로 알린다 (조각이 없으면 TTS) / "tts" = 내장 TTS 로 읽는다 (TTS 가 안 되면 mp3).
+     * 처음 값은 기기에 따라 다르다: 뮤뮤(x86)는 mp3, 핸드폰은 내장 TTS.
+     */
+    fun voice80Mode(ctx: Context): String {
+        val v = sp(ctx).getString("voice80_mode", null)
+        if (v == VOICE80_MP3 || v == VOICE80_TTS) return v
+        return if (AssetInstaller.deviceTemplateFolder() == "templates_mumu") VOICE80_MP3 else VOICE80_TTS
+    }
+
+    fun setVoice80Mode(ctx: Context, mode: String) =
+        sp(ctx).edit().putString("voice80_mode", if (mode == VOICE80_TTS) VOICE80_TTS else VOICE80_MP3).apply()
+
     /** 읽기 속도 (0.5 ~ 2.0) */
     fun speechRate(ctx: Context): Float =
         sp(ctx).getInt("rate", 100).coerceIn(50, 200) / 100f

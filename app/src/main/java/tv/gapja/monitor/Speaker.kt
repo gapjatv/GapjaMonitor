@@ -161,6 +161,11 @@ class Speaker(private val ctx: Context) {
      * 이어 붙일 mp3 가 전부 있으면 mp3 로만 읽는다. (뮤뮤처럼 내장 TTS 가 안 되는 기기용)
      * 하나라도 없으면: 내장 TTS 가 준비돼 있으면 같은 말을 TTS 로 읽고,
      * 아니면 있는 조각만이라도 이어서 재생한다. (없는 조각은 로그에 남긴다)
+     *
+     * v4.8 — 안내 방식(Prefs.voice80Mode)
+     *   · "tts": 내장 TTS 로 문장을 읽는다 (핸드폰). TTS 를 못 쓰는 상태(준비 실패)면 mp3 로 대신한다.
+     *   · "mp3": 위 설명대로 mp3 먼저 (뮤뮤).
+     * 앞·뒤 문구와 보스 목록 음성은 [보스별 음성 · 멘트 바꾸기] 에서 내 mp3 로 바꿀 수 있다.
      */
     fun sayRemaining(r: Predictor.ChanceResult) {
         if (!Prefs.voiceEnabled(ctx)) return
@@ -182,18 +187,28 @@ class Speaker(private val ctx: Context) {
             if (tops.isNotEmpty()) append(". ${tops.joinToString(", ")}${Predictor.iga(tops.last())} 가장 높습니다")
         }
 
+        // 내장 TTS 방식: TTS 가 살아 있으면(준비됨 또는 준비 중) 문장을 읽는다
+        if (Prefs.voice80Mode(ctx) == Prefs.VOICE80_TTS) {
+            if (!initFailed) {
+                Bus.log("🔈 [80R 예상보스] 내장 TTS 로 읽기 — $sentence")
+                ttsSpeak(sentence, "gapja")
+                return
+            }
+            Bus.log("⚠️ [80R 예상보스] 내장 TTS 를 쓸 수 없어 mp3 로 대신합니다")
+        }
+
         // 이어 붙일 조각: (파일, 못 틀었을 때 대신 읽을 말, 없을 때 로그에 쓸 이름)
         data class Piece(val file: File?, val text: String, val label: String)
-        fun fixed(text: String) = Piece(File(voiceDir, "$text.mp3"), text, "$text.mp3")
-        fun boss(n: String) = Piece(bossVoiceFile(n), PcDefaults.VOICE_TEXT[n] ?: n, "$n 음성")
+        fun fixed(key: String, text: String) = Piece(slotFile(key), text, "$text.mp3")
+        fun boss(n: String) = Piece(listVoiceFile(n), PcDefaults.VOICE_TEXT[n] ?: n, "$n 음성")
 
         val pieces = ArrayList<Piece>()
-        pieces += fixed(PHRASE_REMAIN_INTRO)
+        pieces += fixed(SLOT_INTRO, PHRASE_REMAIN_INTRO)
         names.forEach { pieces += boss(it) }
-        pieces += fixed(PHRASE_REMAIN_END)
+        pieces += fixed(SLOT_END, PHRASE_REMAIN_END)
         if (tops.isNotEmpty()) {
             tops.forEach { pieces += boss(it) }
-            pieces += fixed(PHRASE_REMAIN_TOP)
+            pieces += fixed(SLOT_TOP, PHRASE_REMAIN_TOP)
         }
 
         val ok = pieces.filter { it.file != null && it.file.exists() && it.file.length() > MIN_AUDIO_BYTES }
@@ -217,6 +232,71 @@ class Speaker(private val ctx: Context) {
         }
         Bus.log("⚠️ [80R 예상보스] 재생할 mp3 조각이 하나도 없습니다 — 없는 조각: $missText")
         say(sentence)
+    }
+
+    /**
+     * 태초 80R 보스 안내 (v4.8) — 나하투·반파이어·블랑카.
+     *   · "mp3" 방식: 내가 바꿔 둔 mp3 → (내가 멘트를 적었으면 그 멘트를 TTS 로) → 기본 mp3 → TTS
+     *   · "tts" 방식: 멘트를 TTS 로 읽는다. TTS 를 못 쓰는 상태면 mp3 로 대신한다.
+     */
+    fun sayNormal80(boss: String) {
+        if (!Prefs.voiceEnabled(ctx)) return
+        val phrase = Prefs.phrase80(ctx, boss)
+        val custom = Prefs.bossPhrase80(ctx, boss).isNotBlank()
+        val file = slotFile("$SLOT_R80$boss")
+        val mine = slotUser(ctx, "$SLOT_R80$boss").let { it.exists() && it.length() > MIN_AUDIO_BYTES }
+
+        if (Prefs.voice80Mode(ctx) == Prefs.VOICE80_TTS) {
+            if (!initFailed) {
+                Bus.log("🔈 [태초 80R] 내장 TTS 로 읽기 — \"$phrase\"")
+                ttsSpeak(phrase, "gapja")
+                return
+            }
+            Bus.log("⚠️ [태초 80R] 내장 TTS 를 쓸 수 없어 mp3 로 대신합니다")
+            if (file != null) { playFile(file, fallback = phrase); return }
+            ttsSpeak(phrase, "gapja"); return
+        }
+        // mp3 방식 — 내가 바꿔 둔 mp3 가 있으면 그것, 멘트를 따로 적었으면 그 멘트(TTS), 아니면 기본 mp3
+        if (mine && file != null) {
+            Bus.log("🔊 [태초 80R] 내가 지정한 mp3 재생 (${file.name})")
+            playFile(file, fallback = phrase); return
+        }
+        if (custom) {
+            Bus.log("💬 [태초 80R] 내 멘트 읽기 \"$phrase\"")
+            ttsSpeak(phrase, "gapja"); return
+        }
+        if (file != null) {
+            Bus.log("🔊 [태초 80R] 등록된 mp3 재생 (${file.name})")
+            playFile(file, fallback = phrase); return
+        }
+        Bus.log("🔈 [태초 80R] 등록된 mp3 없음 → 내장 TTS 로 \"$phrase\" 읽기")
+        ttsSpeak(phrase, "gapja")
+    }
+
+    /**
+     * 내 mp3 로 바꿀 수 있는 80R 안내 음성 칸.
+     *   intro / end / top        예상보스 앞 문구 · 뒤 문구("입니다") · 가장 유력("가장 높습니다")
+     *   r80_{보스}               태초 80R 보스 안내
+     *   list_{보스}              예상보스 목록에서 그 보스 이름을 읽는 소리
+     * 칸마다 [내가 지정한 파일] → [앱에 들어 있는 기본 파일] 순서로 찾는다.
+     */
+    fun slotFile(key: String): File? {
+        val mine = slotUser(ctx, key)
+        if (mine.exists() && mine.length() > MIN_AUDIO_BYTES) return mine
+        val d = slotDefaultName(key)?.let { File(voiceDir, "${sanitize(it)}.mp3") }
+        if (d != null && d.exists() && d.length() > MIN_AUDIO_BYTES) return d
+        return null
+    }
+
+    /** 예상보스 목록에서 보스 이름을 읽는 mp3 — 내 지정 → 목록용 기본(목록_보스) → 그 보스의 인식 음성 */
+    fun listVoiceFile(boss: String): File? = slotFile("$SLOT_LIST$boss") ?: bossVoiceFile(boss)
+
+    /** 침공 예상보스 안내를 지금 바로 들어 본다 (예시 4마리, 첫째가 가장 유력) */
+    fun previewRemaining(names: List<String>) {
+        stopPlayer()
+        try { tts?.stop() } catch (_: Exception) {}
+        val list = names.mapIndexed { i, n -> Predictor.BossChance(n, (names.size - i) * 10.0) }
+        sayRemaining(Predictor.ChanceResult(list, Predictor.BASIS_SLOT, true))
     }
 
     /** 여러 mp3 를 빠짐없이 차례대로 재생한다 (줄이 길어도 조각을 버리지 않는다) */
@@ -481,6 +561,27 @@ class Speaker(private val ctx: Context) {
         const val PHRASE_REMAIN_INTRO = "80라운드 예상보스는"
         const val PHRASE_REMAIN_END = "입니다"
         const val PHRASE_REMAIN_TOP = "가장 높습니다"
+
+        /** 내 mp3 로 바꿀 수 있는 80R 안내 음성 칸 이름 (v4.8) */
+        const val SLOT_INTRO = "intro"
+        const val SLOT_END = "end"
+        const val SLOT_TOP = "top"
+        const val SLOT_R80 = "r80_"
+        const val SLOT_LIST = "list_"
+
+        /** 칸에 내가 지정한 mp3 (원본은 건드리지 않는다) */
+        fun slotUser(ctx: Context, key: String): File =
+            File(File(ctx.filesDir, "voices_slot").apply { mkdirs() }, "$key.mp3")
+
+        /** 칸의 기본 mp3 이름 (assets/voices → voices) — 없으면 null */
+        fun slotDefaultName(key: String): String? = when {
+            key == SLOT_INTRO -> PHRASE_REMAIN_INTRO
+            key == SLOT_END -> PHRASE_REMAIN_END
+            key == SLOT_TOP -> PHRASE_REMAIN_TOP
+            key.startsWith(SLOT_R80) -> Prefs.default80Phrase(key.removePrefix(SLOT_R80))
+            key.startsWith(SLOT_LIST) -> "목록_" + key.removePrefix(SLOT_LIST)
+            else -> null
+        }
 
         /** 이보다 작은 mp3는 깨진 파일로 본다 (PC판에서 0바이트 파일로 생긴 문제 방지) */
         private const val MIN_AUDIO_BYTES = 800L

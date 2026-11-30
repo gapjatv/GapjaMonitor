@@ -25,6 +25,9 @@ import java.io.File
  *   • 멘트 — 보스가 나왔을 때 읽을 문장을 직접 적는다 (MP3 없이 기계 음성으로 읽음, v1.8)
  *   • 80R 멘트 — 태초 80R 보스(나하투·반파이어·블랑카) 예고 때 읽을 문장 (v4.6)
  *
+ *   • (v4.8) 맨 위 [80라운드 안내] 카드 — 안내 방식(mp3 / 내장 TTS), 침공 예상보스 미리 듣기,
+ *     앞·뒤 문구 mp3 바꾸기. 보스 카드에는 '80R mp3'(태초) · '예상보스 목록'(침공) 줄이 있다.
+ *
  * [변경] 으로 고른 MP3 는 따로 보관하고(voices_user / alarms_user) 원본은 건드리지 않는다.
  * [원본] 을 누르면 내가 지정한 파일을 지우고 앱에 들어 있던 원래 소리로 돌아간다.
  */
@@ -38,7 +41,16 @@ class VoiceActivity : AppCompatActivity() {
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
+    /** 지금 파일을 고르는 80R 안내 음성 칸 (v4.8) — 있으면 보스 음성이 아니라 이 칸에 넣는다 */
+    private var pickingSlot: String? = null
+
     private val pickMp3 = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        val slot = pickingSlot
+        if (slot != null) {
+            pickingSlot = null
+            if (uri != null) setSlotFile(slot, uri)
+            return@registerForActivityResult
+        }
         val target = picking ?: return@registerForActivityResult
         picking = null
         if (uri != null) setFile(target.first, target.second, uri)
@@ -85,7 +97,139 @@ class VoiceActivity : AppCompatActivity() {
             setTextColor(Color.parseColor("#FF8C9BA6")); textSize = 12f
             setPadding(0, dp(6), 0, dp(10))
         })
+        addAnnounceCard()
         for (b in bosses()) addBoss(b)
+    }
+
+    // ── 80라운드 안내 (v4.8) ──────────────────────────────────────────
+
+    /** 맨 위 카드 — 안내 방식(mp3 / 내장 TTS), 예상보스 미리 듣기, 앞·뒤 문구 mp3 바꾸기 */
+    private fun addAnnounceCard() {
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            background = android.graphics.drawable.GradientDrawable().apply {
+                cornerRadius = dp(10).toFloat(); setColor(Color.parseColor("#FF2A3B4D"))
+            }
+        }
+        card.addView(TextView(this).apply {
+            text = "📣 80라운드 안내 (침공 예상보스 · 태초 80R)"
+            setTextColor(Color.parseColor("#FFF1C40F")); textSize = 15f
+            setTypeface(typeface, Typeface.BOLD)
+        })
+        card.addView(TextView(this).apply {
+            text = "뮤뮤처럼 내장 TTS(기계 음성)가 안 되는 기기는 [mp3로 알리기], 핸드폰처럼 TTS가 잘 되는 기기는 [내장 TTS로 읽기]를 고르세요. " +
+                    "처음 값은 기기에 맞게 자동으로 정해집니다."
+            setTextColor(Color.parseColor("#FF8C9BA6")); textSize = 12f
+            setPadding(0, dp(4), 0, dp(6))
+        })
+        val mode = Prefs.voice80Mode(this)
+        val modeRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        fun modeBtn(label: String, value: String) = Button(this).apply {
+            text = label; setTextColor(Color.WHITE); isAllCaps = false; textSize = 13f
+            setBackgroundColor(Color.parseColor(if (mode == value) "#16A085" else "#3C4B5A"))
+            setOnClickListener {
+                Prefs.setVoice80Mode(this@VoiceActivity, value)
+                Bus.log("📣 [80라운드 안내] 방식 → " + if (value == Prefs.VOICE80_MP3) "mp3로 알리기" else "내장 TTS로 읽기")
+                Toast.makeText(this@VoiceActivity, "바꿨습니다", Toast.LENGTH_SHORT).show()
+                build()
+            }
+            layoutParams = LinearLayout.LayoutParams(0, dp(42), 1f).also { it.setMargins(dp(2), 0, dp(2), 0) }
+        }
+        modeRow.addView(modeBtn(if (mode == Prefs.VOICE80_MP3) "✔ mp3로 알리기" else "mp3로 알리기", Prefs.VOICE80_MP3))
+        modeRow.addView(modeBtn(if (mode == Prefs.VOICE80_TTS) "✔ 내장 TTS로 읽기" else "내장 TTS로 읽기", Prefs.VOICE80_TTS))
+        card.addView(modeRow)
+        card.addView(TextView(this).apply {
+            text = "• mp3로 알리기: 저장된 mp3를 이어 붙여 알립니다. 없는 조각이 있으면 TTS로 대신합니다.\n" +
+                    "• 내장 TTS로 읽기: 문장을 기계 음성으로 읽습니다. TTS를 못 쓰는 상태면 mp3로 대신합니다.\n" +
+                    "• 침공 예상보스: \"80라운드 예상보스는\" → 남은 보스(확률 높은 순) → \"입니다\" → 가장 유력한 보스 → \"가장 높습니다\" (퍼센트는 말하지 않음)"
+            setTextColor(Color.parseColor("#FFD5DEE6")); textSize = 12f
+            setPadding(0, dp(8), 0, dp(6))
+        })
+        card.addView(Button(this).apply {
+            text = "▶ 침공 예상보스 안내 미리 듣기 (양술사·쿨타임·보호막로봇·고기슬라임)"
+            setTextColor(Color.WHITE); isAllCaps = false; textSize = 12f
+            setBackgroundColor(Color.parseColor("#16A085"))
+            setOnClickListener {
+                if (!Prefs.voiceEnabled(this@VoiceActivity)) {
+                    Toast.makeText(this@VoiceActivity, "음성 안내가 꺼져 있습니다 (메인 화면에서 켜 주세요)", Toast.LENGTH_LONG).show()
+                } else {
+                    speaker.previewRemaining(listOf("양술사", "쿨타임", "보호막로봇", "고기슬라임"))
+                }
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(44)
+            ).also { it.setMargins(0, dp(2), 0, dp(6)) }
+        })
+        card.addView(slotLine("앞 문구 \"${Speaker.PHRASE_REMAIN_INTRO}\"", Speaker.SLOT_INTRO, Speaker.PHRASE_REMAIN_INTRO))
+        card.addView(slotLine("뒤 문구 \"${Speaker.PHRASE_REMAIN_END}\"", Speaker.SLOT_END, Speaker.PHRASE_REMAIN_END))
+        card.addView(slotLine("가장 유력 \"${Speaker.PHRASE_REMAIN_TOP}\"", Speaker.SLOT_TOP, Speaker.PHRASE_REMAIN_TOP))
+        col.addView(card, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ).also { it.setMargins(0, dp(4), 0, dp(10)) })
+    }
+
+    /** 한 줄: 칸 이름 + 상태 + ▶ + 변경 + 원본 — 80R 안내 음성 칸용 (boss 가 있으면 보스 카드 안의 줄) */
+    private fun slotLine(label: String, key: String, fallbackText: String, boss: String? = null): LinearLayout {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(4), 0, 0)
+        }
+        val mine = Speaker.slotUser(this, key)
+        val custom = mine.exists() && mine.length() > 0
+        // 지금 실제로 재생될 파일 (목록 칸은 보스의 인식 음성까지 이어서 찾는다)
+        val file: File? = if (boss != null && key.startsWith(Speaker.SLOT_LIST)) speaker.listVoiceFile(boss) else speaker.slotFile(key)
+        val state = when {
+            custom -> "내 파일 사용 중"
+            file != null -> "기본 음성"
+            else -> "기본 없음 (내장 TTS로 대신)"
+        }
+        row.addView(TextView(this).apply {
+            text = "$label: $state"
+            setTextColor(Color.parseColor(if (custom) "#FFF39C12" else "#FFD5DEE6")); textSize = 12f
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        row.addView(small("▶", "#16A085") { speaker.preview(file, fallbackText) })
+        row.addView(small("변경", "#2980B9") {
+            pickingSlot = key
+            try { pickMp3.launch(arrayOf("audio/*")) } catch (_: Exception) {
+                pickingSlot = null
+                Toast.makeText(this, "파일 고르기를 열 수 없습니다", Toast.LENGTH_SHORT).show()
+            }
+        })
+        row.addView(small("원본", if (custom) "#C0392B" else "#3C4B5A") {
+            if (!custom) {
+                Toast.makeText(this, "이미 기본 음성입니다", Toast.LENGTH_SHORT).show()
+            } else {
+                AlertDialog.Builder(this)
+                    .setTitle("원본으로 되돌릴까요?")
+                    .setMessage("$label 을(를) 앱에 들어 있던 원래 소리로 되돌립니다.\n(내가 넣은 파일은 지워집니다)")
+                    .setPositiveButton("되돌리기") { _, _ ->
+                        mine.delete()
+                        Bus.log("🎵 [80라운드 안내] $key → 원본")
+                        Toast.makeText(this, "원본으로 되돌렸습니다", Toast.LENGTH_SHORT).show()
+                        build()
+                    }
+                    .setNegativeButton("취소", null)
+                    .show()
+            }
+        })
+        return row
+    }
+
+    /** 고른 mp3 를 칸에 넣는다 */
+    private fun setSlotFile(key: String, uri: Uri) {
+        val out = Speaker.slotUser(this, key)
+        try {
+            contentResolver.openInputStream(uri)?.use { ins -> out.outputStream().use { ins.copyTo(it) } }
+            if (out.length() <= 800L) { out.delete(); throw IllegalStateException("too small") }
+            Toast.makeText(this, "바꿨습니다", Toast.LENGTH_SHORT).show()
+            Bus.log("🎵 [80라운드 안내] $key → 내 파일")
+        } catch (e: Exception) {
+            out.delete()
+            Toast.makeText(this, "파일을 넣지 못했습니다 (너무 짧거나 읽을 수 없는 파일)", Toast.LENGTH_SHORT).show()
+        }
+        build()
     }
 
     private fun addBoss(boss: String) {
@@ -104,7 +248,15 @@ class VoiceActivity : AppCompatActivity() {
         card.addView(line(boss, alarm = false))
         card.addView(line(boss, alarm = true))
         card.addView(phraseLine(boss, r80 = false))
-        if (boss in BossCatalog.NORMAL_ROUND_BOSSES) card.addView(phraseLine(boss, r80 = true))
+        if (boss in BossCatalog.NORMAL_ROUND_BOSSES) {
+            card.addView(phraseLine(boss, r80 = true))
+            // v4.8: 태초 80R 안내 mp3 (mp3로 알리기 방식일 때 재생)
+            card.addView(slotLine("80R mp3", "${Speaker.SLOT_R80}$boss", Prefs.phrase80(this, boss)))
+        }
+        // v4.8: 침공 예상보스 목록에서 이 보스 이름을 읽는 소리
+        if (boss in BossCatalog.INVASION_MAIN_POOL) {
+            card.addView(slotLine("예상보스 목록", "${Speaker.SLOT_LIST}$boss", PcDefaults.VOICE_TEXT[boss] ?: boss, boss))
+        }
         col.addView(card, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
         ).also { it.setMargins(0, dp(4), 0, dp(6)) })
