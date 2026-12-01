@@ -197,14 +197,41 @@ object Prefs {
     fun setOverlayEnabled(ctx: Context, on: Boolean) =
         sp(ctx).edit().putBoolean("overlay", on).apply()
 
-    fun overlayX(ctx: Context): Int = sp(ctx).getInt("ov_x", 16)
+    // ── 모드별 위치 (v4.9, 배포용 v2.1 이식) ───────────────────────────
+    // 태초와 침공은 게임 화면의 보스 사진 자리가 조금 달라서, 보스 사진 줄 위치·크기와 80R 창을 모드마다 따로 저장한다.
+    //   • 보스 사진 줄 (ov_x · ov_y · ov_size · ov_len): 태초 = 예전 키 그대로, 침공 = 뒤에 '_inv'
+    //     (침공 값이 아직 없으면 태초 값을 그대로 쓴다)
+    //   • 80R 창: 침공 = 예전 키(remain_*, 예전 2×2 '80R예상보스' 창 자리 그대로), 태초 = 'remain_n_*' (태초 80R 확정 보스 1마리)
+    // OverlayService 가 지금 보여 줄 모드를 layoutInv 에 넣어 둔다.
+
+    /** 지금 위치·크기를 읽고 쓰는 모드 — true 면 침공, false 면 태초 */
+    @Volatile var layoutInv: Boolean = false
+
+    private fun lk(base: String) = if (layoutInv) "${base}_inv" else base
+    private fun lInt(ctx: Context, base: String, def: Int): Int {
+        val s = sp(ctx)
+        return if (layoutInv) s.getInt("${base}_inv", s.getInt(base, def)) else s.getInt(base, def)
+    }
+
+    /**
+     * 처음 설치 때 태초 → 침공 위치조절을 두 단계로 다 맞췄는지.
+     * 이 버전 이전에 이미 위치를 저장해 둔 사용자는 완료한 것으로 본다 (업데이트 후 두 단계를 다시 거치지 않게).
+     */
+    fun layoutSetupDone(ctx: Context): Boolean {
+        val s = sp(ctx)
+        return s.getBoolean("layout_setup_done", s.contains("ov_x") || s.contains("remain_w"))
+    }
+    fun setLayoutSetupDone(ctx: Context, on: Boolean) =
+        sp(ctx).edit().putBoolean("layout_setup_done", on).apply()
+
+    fun overlayX(ctx: Context): Int = lInt(ctx, "ov_x", 16)
 
     /** 보스 사진 줄을 한 번이라도 옮겨 저장했는지 (아니면 처음엔 화면 오른쪽에 띄운다) */
-    fun hasOverlayPos(ctx: Context): Boolean = sp(ctx).contains("ov_x")
-    fun overlayY(ctx: Context): Int = sp(ctx).getInt("ov_y", 120)
+    fun hasOverlayPos(ctx: Context): Boolean = sp(ctx).contains(lk("ov_x")) || sp(ctx).contains("ov_x")
+    fun overlayY(ctx: Context): Int = lInt(ctx, "ov_y", 120)
 
     fun setOverlayPos(ctx: Context, x: Int, y: Int) =
-        sp(ctx).edit().putInt("ov_x", x).putInt("ov_y", y).apply()
+        sp(ctx).edit().putInt(lk("ov_x"), x).putInt(lk("ov_y"), y).apply()
 
     /** 침공 특수보스(거대 전기로봇·악마 모노폴리·쌍둥이 슬라임) 사진 표시 — 꺼도 인식·80R 안내는 그대로 */
     fun showSpecial(ctx: Context): Boolean = sp(ctx).getBoolean("ov_special", true)
@@ -227,16 +254,16 @@ object Prefs {
         sp(ctx).edit().putBoolean("ov_vertical", on).apply()
 
     /** 보스 사진 최대 지름(dp) — 보스가 적을 때의 크기 */
-    fun overlayMaxDp(ctx: Context): Int = sp(ctx).getInt("ov_size", 56).coerceIn(20, 160)
+    fun overlayMaxDp(ctx: Context): Int = lInt(ctx, "ov_size", 56).coerceIn(20, 160)
 
     fun setOverlayMaxDp(ctx: Context, dp: Int) =
-        sp(ctx).edit().putInt("ov_size", dp.coerceIn(20, 160)).apply()
+        sp(ctx).edit().putInt(lk("ov_size"), dp.coerceIn(20, 160)).apply()
 
     /** 사진 줄의 최대 길이(dp) — 이 길이를 넘으면 자동 축소. 0 이면 화면 끝까지 */
-    fun overlayLengthDp(ctx: Context): Int = sp(ctx).getInt("ov_len", 0).coerceIn(0, 4000)
+    fun overlayLengthDp(ctx: Context): Int = lInt(ctx, "ov_len", 0).coerceIn(0, 4000)
 
     fun setOverlayLengthDp(ctx: Context, dp: Int) =
-        sp(ctx).edit().putInt("ov_len", dp.coerceIn(0, 4000)).apply()
+        sp(ctx).edit().putInt(lk("ov_len"), dp.coerceIn(0, 4000)).apply()
 
     /** 보스 사진 전체 표시 — 끄면 사진은 안 뜨고 음성만 나온다 */
     fun overlayShowAll(ctx: Context): Boolean = sp(ctx).getBoolean("ov_all", true)
@@ -309,16 +336,19 @@ object Prefs {
         sp(ctx).edit().putInt("remain_show", sec.coerceIn(0, 120)).apply()
 
     /** 예측 화면의 위치(px)와 크기(dp). 처음(저장 전)에는 null → 화면 위쪽 가운데에 가로 한 줄 */
+    // 침공 = 예전 키 'remain_*', 태초 = 'remain_n_*' (v4.9)
+    private fun rk(k: String) = if (layoutInv) "remain_$k" else "remain_n_$k"
+
     fun remainRect(ctx: Context): IntArray? {
         val s = sp(ctx)
-        if (!s.contains("remain_w")) return null
-        return intArrayOf(s.getInt("remain_x", 0), s.getInt("remain_y", 0),
-            s.getInt("remain_w", 0), s.getInt("remain_h", 0))
+        if (!s.contains(rk("w"))) return null
+        return intArrayOf(s.getInt(rk("x"), 0), s.getInt(rk("y"), 0),
+            s.getInt(rk("w"), 0), s.getInt(rk("h"), 0))
     }
 
     fun setRemainRect(ctx: Context, xPx: Int, yPx: Int, wDp: Int, hDp: Int) =
-        sp(ctx).edit().putInt("remain_x", xPx).putInt("remain_y", yPx)
-            .putInt("remain_w", wDp).putInt("remain_h", hDp).apply()
+        sp(ctx).edit().putInt(rk("x"), xPx).putInt(rk("y"), yPx)
+            .putInt(rk("w"), wDp).putInt(rk("h"), hDp).apply()
 
     // ── 보스설정 버튼 ──
 

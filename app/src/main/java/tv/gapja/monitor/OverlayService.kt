@@ -253,11 +253,64 @@ class OverlayService : Service() {
         WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
 
+    // ── 모드별 위치 (v4.9, 배포용 v2.1 이식) ───────────────────────────
+    //
+    // 태초와 침공은 보스 사진 자리가 조금 달라서, 보스 사진 줄과 80R 창의 위치·크기를 모드마다 따로 저장한다.
+    //   • 평소: 지금 게임 모드(로비 인식으로 정해짐)의 위치로 보여 준다
+    //   • [위치조절]: 지금 모드의 창만 조절 → [완료(저장)] 하면 그 모드만 저장
+    //   • 앱을 처음 깔았을 때만: ① 태초(80R 확정 보스 + 태초 보스 8마리) → [완료] → ② 침공(80R 예상보스 + 침공 보스 11마리) 두 단계
+    //     (이미 위치를 저장해 둔 사용자는 두 단계를 거치지 않고 지금 모드만 조절한다)
+
+    /** 위치조절 중인 모드 (null = 조절 중 아님 → 게임 모드를 따른다) */
+    private var editInv: Boolean? = null
+    /** 처음 설치 때 두 단계 조절 — 0 = 평소, 1 = ① 태초, 2 = ② 침공 */
+    private var setupStep = 0
+    /** 지금 창에 반영해 둔 모드 */
+    private var appliedLayoutInv: Boolean? = null
+
+    private fun wantLayoutInv(): Boolean = editInv ?: (Bus.mode == tv.gapja.monitor.core.GameMode.INVASION)
+
+    /** 보여 줄 모드가 바뀌었으면 그 모드에 저장된 자리로 보스 사진 줄과 80R 창을 옮긴다 */
+    private fun syncLayoutMode() {
+        val inv = wantLayoutInv()
+        Prefs.layoutInv = inv
+        if (appliedLayoutInv == inv) return
+        appliedLayoutInv = inv
+        // 보스 사진 줄 — 저장값은 평소(여백 2dp) 기준 '첫 줄' 자리
+        val v = strip
+        val lp = stripLp
+        if (v != null && lp != null) {
+            val e = if (editing) editPadDelta() else 0
+            lp.x = Prefs.overlayX(this) - e
+            lp.y = Prefs.overlayY(this) - e
+            wrapShift = 0
+            try { wm?.updateViewLayout(v, lp) } catch (_: Exception) {}
+            placeStripRightIfNew(v)
+        }
+        // 80R 창 — 이 모드의 자리·크기로 다시 만든다 (필요할 때 syncRemain 이 다시 띄운다)
+        if (remain != null) removeRemain()
+    }
+
+    /** 이 모드에서 한 번도 옮기지 않았으면 화면 오른쪽 끝에 붙인다 */
+    private fun placeStripRightIfNew(v: BossStripView) {
+        if (Prefs.hasOverlayPos(this)) return
+        v.post {
+            val lp = stripLp ?: return@post
+            if (strip !== v || Prefs.hasOverlayPos(this) || v.width <= 0) return@post
+            val (sw, _) = screenSize()
+            lp.x = max(0, sw - v.width - dp(8))
+            try { wm?.updateViewLayout(v, lp) } catch (_: Exception) {}
+        }
+    }
+
     @SuppressLint("ClickableViewAccessibility")
     private fun buildStrip() {
         val v = BossStripView(uiCtx)
         strip = v
         wrapShift = 0
+        // 지금 보여 줄 모드의 자리로 만든다
+        Prefs.layoutInv = wantLayoutInv()
+        appliedLayoutInv = Prefs.layoutInv
         stripLp = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -309,15 +362,7 @@ class OverlayService : Service() {
             lastAddError = "${e.javaClass.simpleName}: ${e.message}"
         }
         // 처음 설치(한 번도 옮기지 않음)면 화면 오른쪽 끝에 붙여서 띄운다 (v4.5) — 옮기면 그 자리를 기억한다
-        if (!Prefs.hasOverlayPos(this)) {
-            v.post {
-                val lp = stripLp ?: return@post
-                if (strip !== v || Prefs.hasOverlayPos(this) || v.width <= 0) return@post
-                val (sw, _) = screenSize()
-                lp.x = max(0, sw - v.width - dp(8))
-                try { wm?.updateViewLayout(v, lp) } catch (_: Exception) {}
-            }
-        }
+        placeStripRightIfNew(v)
     }
 
     /**
@@ -501,21 +546,57 @@ class OverlayService : Service() {
             bg.setColor(Color.parseColor("#B3000000"))
             bg.setStroke(dp(1), Color.parseColor("#801ABC9C"))
         }
+        chipTone = null
     }
 
-    /** [보스설정] 아래 모드·배속 글씨 — 보스 인식 중이고 메뉴가 닫혀 있을 때만 보인다 */
+    /** 지금 버튼 바탕색 — null = 평소(검정), "태초" / "침공" = 모드 색 (v4.9) */
+    private var chipTone: String? = null
+
+    /**
+     * [보스설정] 버튼 바탕색을 모드 색으로 (태초 = 파랑, 침공 = 주황 — 메뉴의 [태초]/[침공] 버튼과 같은 색) (v4.9).
+     * tone 이 null 이면 평소 모양(검정 바탕)으로. 처음 강조(빨강 깜빡임) 중에는 건드리지 않는다.
+     */
+    private fun applyChipTone(tone: String?) {
+        if (chipPulse != null) return
+        if (chipTone == tone) return
+        val bg = chipMain?.background as? GradientDrawable ?: return
+        when (tone) {
+            "침공" -> { bg.setColor(Color.parseColor("#E6E67E22")); bg.setStroke(dp(1), Color.parseColor("#CCFFFFFF")) }
+            "태초" -> { bg.setColor(Color.parseColor("#E62E86C1")); bg.setStroke(dp(1), Color.parseColor("#CCFFFFFF")) }
+            else -> { bg.setColor(Color.parseColor("#B3000000")); bg.setStroke(dp(1), Color.parseColor("#801ABC9C")) }
+        }
+        chipTone = tone
+    }
+
+    /** 평소 버튼 글자 ('보스설정' · 멈춤 · ⏸ · 캡처중.. · 저장됨) (v4.9) */
+    private fun baseChipText(): String = when {
+        capturing -> "캡처중.."
+        chipFlash != null -> chipFlash!!
+        !Bus.running -> "보스설정 · 멈춤"
+        Bus.paused -> "보스설정 · ⏸"
+        else -> "보스설정"
+    }
+
+    /** [보스설정] 아래 작은 글씨 — 마지막으로 인식된 보스 이름. 보스 인식 중이고 메뉴가 닫혀 있을 때만 보인다 (v4.9) */
     private fun syncModeTag() {
         val t = chipModeTag ?: return
         val show = Bus.running && Bus.activated.isNotEmpty() && chipMenu?.visibility != View.VISIBLE
         val inv = Bus.mode == tv.gapja.monitor.core.GameMode.INVASION
-        val sp = if (Prefs.speedLock(this)) (if (inv) 1 else 2)
-                 else (if (inv) Bus.speed else max(2, Bus.speed))
-        val txt = "${Bus.mode.label},${sp}배속"
+        val txt = Bus.activated.lastOrNull() ?: ""
         if (t.text != txt) t.text = txt
         val vis = if (show) View.VISIBLE else View.GONE
         if (t.visibility != vis) t.visibility = vis
-        // 보스 인식 뒤 게임 중에는 버튼 글자를 '설정' 으로 줄인다 (그 밖에는 '보스설정' 그대로, 캡처 중엔 '캡처중..')
-        if (show && !capturing && chipMain?.text != "설정") chipMain?.text = "설정"
+        // 보스 인식 뒤 게임 중에는 버튼 글자를 지금 모드('태초모드' / '침공모드')로, 바탕도 모드 색으로 바꾼다.
+        // 메뉴를 열었을 때 · 로비로 돌아왔을 때 · 평소에는 '보스설정' (캡처 중엔 '캡처중..', 캡처 직후엔 '저장됨')
+        val b = chipMain ?: return
+        if (show && !capturing && chipFlash == null) {
+            val label = if (inv) "침공모드" else "태초모드"
+            if (b.text != label) b.text = label
+            applyChipTone(if (inv) "침공" else "태초")
+        } else {
+            if (b.text == "태초모드" || b.text == "침공모드") b.text = baseChipText()
+            applyChipTone(null)
+        }
     }
 
     private fun wakeChip() {
@@ -598,7 +679,7 @@ class OverlayService : Service() {
         menuZone = zoneBtn
         val items = listOf(
             startBtn, pauseBtn, capBtn,
-            menuBtn("위치조절", "#E616A085") { setEditing(!editing) },
+            menuBtn("위치조절", "#E616A085") { if (editing) finishEditStep() else startEditing() },
             zoneBtn,
             resetBtn,
             misfireBtn,
@@ -723,17 +804,25 @@ class OverlayService : Service() {
                     Color.parseColor(if (vo) "#E627AE60" else "#E6B7950B"))
             }
         }
-        chipMain?.text = when {
-            capturing -> "캡처중.."
-            !run -> "보스설정 · 멈춤"
-            Bus.paused -> "보스설정 · ⏸"
-            else -> "보스설정"
-        }
+        chipMain?.text = baseChipText()
         syncModeTag()
     }
 
     /** 보스캡처 저장 중 ([보스설정] 글자를 '캡처중..' 으로 둔다) */
     private var capturing = false
+
+    /** 잠깐 보여 줄 버튼 글자 (캡처 뒤 '저장됨') — null 이면 평소 (v4.9) */
+    private var chipFlash: String? = null
+    private val clearFlash = Runnable { chipFlash = null; refreshMenu() }
+
+    /** 버튼 글자를 잠깐(1.5초) 바꿨다가 원래대로 돌린다 (v4.9) */
+    private fun flashChip(text: String) {
+        main.removeCallbacks(clearFlash)
+        chipFlash = text
+        refreshMenu()
+        wakeChip()
+        main.postDelayed(clearFlash, 1500)
+    }
 
     /** [시작] 게임 화면에서 바로 감시를 시작한다 (화면 공유 동의 창만 한 번 뜬다) */
     private fun startFromOverlay() {
@@ -871,6 +960,39 @@ class OverlayService : Service() {
     /** 위치조절을 끝낼 때 예시 사진이 천천히 흐려지며 사라지는 중인지 (v3.0) */
     private var fadingPreview = false
 
+    /**
+     * [위치조절] 시작 — 앱을 처음 깔았으면 ① 태초부터 두 단계, 아니면 지금 게임 모드만 조절한다 (v4.9)
+     */
+    private fun startEditing() {
+        if (!Prefs.layoutSetupDone(this)) {
+            setupStep = 1
+            editInv = false
+        } else {
+            setupStep = 0
+            editInv = Bus.mode == tv.gapja.monitor.core.GameMode.INVASION
+        }
+        setEditing(true)
+    }
+
+    /** [완료 (저장)] — 처음 설치 ① 태초를 마치면 ② 침공으로 넘어가고, 그 밖에는 조절을 끝낸다 (v4.9) */
+    private fun finishEditStep() {
+        if (setupStep == 1) {
+            // ① 태초 저장 끝 → ② 침공 조절 화면으로 (위치·크기는 손을 뗄 때마다 이미 저장돼 있다)
+            setupStep = 2
+            editInv = true
+            hidePanel()
+            remainShownItems = emptyList()
+            render()          // 침공 자리로 사진 줄·80R 창을 옮긴다
+            showPanel()
+            Toast.makeText(this, "태초 위치를 저장했습니다. 이어서 침공 위치를 맞춰 주세요", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val savedName = if (editInv == true) "침공" else "태초"
+        if (setupStep == 2) Prefs.setLayoutSetupDone(this, true)
+        setEditing(false)     // 게임 모드의 자리로 돌아간다
+        Toast.makeText(this, "${savedName} 위치를 저장했습니다", Toast.LENGTH_SHORT).show()
+    }
+
     private fun setEditing(on: Boolean) {
         if (editing == on) return
         // 여백이 바뀌어도 사진이 눈에 보이는 자리는 그대로 두도록 창을 옮긴다 (저장 위치 어긋남 방지)
@@ -882,6 +1004,8 @@ class OverlayService : Service() {
         // 이미 인식된 보스가 있으면 예시는 바로 걷고 인식된 보스를 곧바로 보여 준다.
         val previewOnly = Bus.activated.isEmpty()
         editing = on
+        // 조절을 끝내면(어떤 길로 끝내든) 게임 모드의 자리로 돌아간다 (v4.9)
+        if (!on) { editInv = null; setupStep = 0 }
         cancelPreviewFade()
         applyStripTouchMode()
         if (on) showPanel() else hidePanel()
@@ -925,6 +1049,26 @@ class OverlayService : Service() {
             text = t; setTextColor(Color.WHITE); textSize = 12f
             setTypeface(typeface, Typeface.BOLD)
         }
+        // 지금 조절하는 모드 (v4.9) — 태초 = 파랑, 침공 = 주황
+        val inv = editInv == true
+        box.addView(TextView(uiCtx).apply {
+            text = (if (setupStep > 0) "처음 설정 ${setupStep}/2 · " else "") +
+                    (if (inv) "침공모드 위치조절" else "태초모드 위치조절")
+            setTextColor(Color.WHITE); textSize = 14f
+            setTypeface(typeface, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            setPadding(dp(6), dp(5), dp(6), dp(5))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(10).toFloat()
+                setColor(Color.parseColor(if (inv) "#E6E67E22" else "#E62E86C1"))
+            }
+        }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            .also { it.bottomMargin = dp(3) })
+        box.addView(label(
+            if (inv) "침공 80R 예상보스 창과 침공 보스 11마리 줄(특수보스 포함)을 게임 화면에 맞춰 주세요."
+            else "태초 80R 확정 보스 창과 태초 보스 8마리 줄을 게임 화면에 맞춰 주세요."
+        ).apply { textSize = 11f; setTypeface(typeface, Typeface.NORMAL); setTextColor(Color.parseColor("#FFD5DEE6")) })
+
         // 보스흐림설정 — 보스 사진(남은 보스 4마리 포함)이 보이는 정도. 100% = 또렷하게
         val dimLabel = label("")
         fun syncDim() {
@@ -1064,10 +1208,11 @@ class OverlayService : Service() {
         })
 
         val done = Button(uiCtx).apply {
-            text = "완료 (저장)"; setTextColor(Color.WHITE); isAllCaps = false
+            text = if (setupStep == 1) "완료 (태초 저장) → 다음: 침공" else "완료 (저장)"
+            setTextColor(Color.WHITE); isAllCaps = false
             minHeight = 0; minimumHeight = 0; setPadding(0, 0, 0, 0)
             setBackgroundColor(Color.parseColor("#16A085"))
-            setOnClickListener { setEditing(false) }
+            setOnClickListener { finishEditStep() }
         }
         box.addView(done, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(36)).also { it.topMargin = dp(4) })
 
@@ -1252,11 +1397,12 @@ class OverlayService : Service() {
                             bmp.recycle()
                             main.post {
                                 capturing = false
-                                refreshMenu()
                                 if (f != null) {
-                                    showNotice("캡처 되었습니다.")
+                                    // 버튼 글자: 캡처중.. → 저장됨 (1.5초) → 원래 글자 (v4.9)
+                                    flashChip("저장됨")
                                     Bus.log("📸 캡처를 저장했습니다 (캡처함 ${n}장). 판이 끝나면 메인 화면 [📸 캡처함] 에서 잘라 등록하세요.")
                                 } else {
+                                    refreshMenu()
                                     Toast.makeText(this, "캡처를 저장하지 못했습니다", Toast.LENGTH_SHORT).show()
                                 }
                             }
@@ -1363,6 +1509,7 @@ class OverlayService : Service() {
         applyChipScale()
         applyStripTouchMode()
         refreshMenu()
+        syncLayoutMode()
         syncRemain()
         val v = strip ?: return
         val lp = stripLp ?: return
@@ -1374,7 +1521,8 @@ class OverlayService : Service() {
         if (fadingPreview && Bus.activated.isNotEmpty()) cancelPreviewFade()
         // 위치조절 중에는 인식된 보스 수와 상관없이 전체 예시 11장을 보여 준다 (보스 수는 완료하면 그대로 돌아온다)
         val showPreview = editing || fadingPreview
-        val src = if (showPreview) PREVIEW else Bus.activated
+        // 예시: 태초 = 태초 보스 8마리, 침공 = 침공 보스 11마리(특수보스 포함) (v4.9)
+        val src = if (showPreview) (if (Prefs.layoutInv) PREVIEW else PREVIEW_NORMAL) else Bus.activated
 
         val items = ArrayList<BossStripView.Item>()
         for (b in src) {
@@ -1435,7 +1583,9 @@ class OverlayService : Service() {
     private var remainShownEditing = false
 
     /** 조절 화면에서 보여 줄 예시 (실제 후보가 없을 때) */
-    private fun remainSample(): List<String> = listOf("그런트", "샤먼", "매지션", "사신")
+    // 태초는 80R 확정 보스 1마리, 침공은 예상보스 4마리 (v4.9)
+    private fun remainSample(): List<String> =
+        if (Prefs.layoutInv) listOf("그런트", "샤먼", "매지션", "사신") else listOf("나하투")
 
     private fun syncRemain() {
         val real = Bus.remaining
@@ -1466,6 +1616,7 @@ class OverlayService : Service() {
         val v = remain ?: return
         if (created || items != remainShownItems || editing != remainShownEditing) {
             remainShownItems = items; remainShownEditing = editing
+            v.label = if (Prefs.layoutInv) "80R예상보스" else "80R확정보스"
             v.update(items, editing)
             applyRemainTouchMode()
         }
@@ -1514,9 +1665,13 @@ class OverlayService : Service() {
         val w: Int; val h: Int; val x: Int; val y: Int
         if (saved != null) {
             x = saved[0]; y = saved[1]; w = dp(saved[2]); h = dp(saved[3])
-        } else {
-            // 처음에는 화면 위쪽 가운데에 2×2 (위 2마리 · 아래 2마리), 사진은 조금 크게 (한 장 68dp)
+        } else if (Prefs.layoutInv) {
+            // 침공: 처음에는 화면 위쪽 가운데에 2×2 (위 2마리 · 아래 2마리), 사진은 조금 크게 (한 장 68dp)
             w = dp(2 * 68 + 3 + 20); h = dp(2 * 68 + 3 + 20 + 25)
+            x = max(0, (sw - w) / 2); y = (sh * 0.18f).toInt()
+        } else {
+            // 태초: 80R 확정 보스 1마리 — 화면 위쪽 가운데에 한 장 (80dp) (v4.9)
+            w = dp(80 + 20); h = dp(80 + 20 + 25)
             x = max(0, (sw - w) / 2); y = (sh * 0.18f).toInt()
         }
         val minW = dp(56); val minH = dp(56)
@@ -1666,6 +1821,7 @@ class OverlayService : Service() {
         try { sampleSpeaker?.release() } catch (_: Exception) {}
         sampleSpeaker = null
         main.removeCallbacks(fadeRunnable)
+        main.removeCallbacks(clearFlash)
         main.removeCallbacks(resizeTick)
         main.removeCallbacks(remainTick)
         hideLoading()
@@ -1705,6 +1861,11 @@ class OverlayService : Service() {
         private val PREVIEW = listOf(
             "그런트", "윔", "거대 전기로봇", "닥터", "샤먼", "악마 모노폴리",
             "매지션", "콜디스트", "사신", "쿨타임", "쌍둥이 슬라임"
+        )
+
+        /** 태초 조절 화면 예시 (태초 한 판 8마리 — 30·60·80R 은 태초 전용 보스) (v4.9) */
+        private val PREVIEW_NORMAL = listOf(
+            "그런트", "윔", "나하투", "콜디스트", "샤먼", "반파이어", "매지션", "블랑카"
         )
 
         fun canDraw(ctx: Context): Boolean =
@@ -1932,6 +2093,9 @@ class RemainView(ctx: Context) : View(ctx) {
     private var items: List<String> = emptyList()
     private var editing = false
 
+    /** 조절 중 위쪽에 보이는 이름표 글자 (v4.9) */
+    var label: String = "80R예상보스"
+
     /** 지금 쓰는 칸 수 (경계에서 배치가 깜빡이지 않게 기억해 둔다) */
     private var cols = 0
 
@@ -2068,8 +2232,8 @@ class RemainView(ctx: Context) : View(ctx) {
                 canvas.drawCircle(p.first, p.second, dp(8f), handlePaint)
                 canvas.drawCircle(p.first, p.second, dp(8f), handleRim)
             }
-            // 이름표 "80R예상보스" — 위쪽 선 가운데
-            val label = "80R예상보스"
+            // 이름표 "80R예상보스"(침공) / "80R확정보스"(태초) — 위쪽 선 가운데 (v4.9)
+            val label = this.label
             val tw = pillText.measureText(label)
             val ph = dp(22f)
             val cy = editTop

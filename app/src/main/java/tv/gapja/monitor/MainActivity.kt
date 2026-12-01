@@ -626,6 +626,8 @@ class MainActivity : AppCompatActivity() {
             Prefs.setOverlayMaxDp(this, it); Bus.settingsChanged()
         })
         col.addView(body("위치·길이는 게임 화면 위의 [보스설정 → 위치조절] 로 바꿉니다. " +
+                "태초와 침공은 위치를 따로 저장합니다 (처음 한 번은 태초 → 침공 순서로 둘 다 맞추고, " +
+                "그 뒤에는 로비로 정해진 지금 모드만 조절). " +
                 "[보스캡처] 버튼은 지금 화면에서 보스 사진을 잘라 등록합니다."))
         col.addView(btn("🔓 다른 앱 위에 표시 권한 허용", "#8E44AD") {
             if (OverlayService.canDraw(this)) toast("이미 허용되어 있습니다")
