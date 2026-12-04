@@ -59,7 +59,7 @@ class ZoneEditView(ctx: Context) : View(ctx) {
         boxes.clear()
         for (z in WatchZones.ALL) {
             val saved = WatchZones.saved(ctx, z, land)
-            val r = saved ?: WatchZones.defaultRect(z)
+            val r = saved ?: WatchZones.defaultFor(z, land) ?: WatchZones.defaultRect(z)
             val b = Box(z, WatchZones.color(z), saved != null)
             b.tl = r[0]; b.tt = r[1]; b.tr = r[2]; b.tb = r[3]
             b.dl = b.tl; b.dt = b.tt; b.dr = b.tr; b.db = b.tb

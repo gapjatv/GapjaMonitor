@@ -103,6 +103,13 @@ object Bus {
     /** 게임 위 [인식위치] 로 위치를 조절하는 동안 true — 인식을 잠시 쉰다 (v3.6) */
     @Volatile var zoneEditing: Boolean = false
 
+    /**
+     * 가로 화면 속 세로 게임 화면의 가로 범위 [왼, 오른] (화면 너비 대비 0~1) — v5.0.
+     * 뮤뮤플레이어가 가로로 켜져 양옆이 검은 띠일 때만 값이 있고, 아니면 null.
+     * 세로 기준 기본 인식위치·보스 사진 줄 기본 자리를 이 안에 맞춰 쓰는 데 쓴다.
+     */
+    @Volatile var gameArea: FloatArray? = null
+
     /** 자르기 화면을 닫은 시각 — 게임으로 돌아오는 동안 로비가 잠깐 보여도 보스를 지우지 않으려고 */
     @Volatile var cropClosedAt: Long = 0L
 

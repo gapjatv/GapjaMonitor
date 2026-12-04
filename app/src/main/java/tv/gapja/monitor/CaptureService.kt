@@ -26,6 +26,7 @@ import android.view.WindowManager
 import org.opencv.core.Mat
 import tv.gapja.monitor.core.BossCatalog
 import tv.gapja.monitor.core.CondKey
+import tv.gapja.monitor.core.GameArea
 import tv.gapja.monitor.core.GameMode
 import tv.gapja.monitor.core.GameSession
 import tv.gapja.monitor.core.MatchOutcome
@@ -548,6 +549,9 @@ class CaptureService : Service() {
             // v3.6: 게임 위 [인식위치] 로 위치를 조절하는 동안에도 쉰다
             if (Bus.cropVisible || Bus.zoneEditing) return
 
+            // v5.0: 가로 화면이면 그 안의 세로 게임 화면(양옆 검은 띠)을 찾아 둔다 — 기본 인식위치를 그 안에 맞추는 데 쓴다
+            updateGameArea(scr, now)
+
             // 로비·공통로비·배속 표시는 전체 화면에서 찾는다 (v3.6)
             val lobbyRg = noZone
 
@@ -706,14 +710,73 @@ class CaptureService : Service() {
     /** 시작할 때: 인식위치 등록 상태를 알리고, 지금 모드에 꼭 필요한 위치가 없으면 크게 알린다 */
     private fun logZones() {
         Bus.log("📐 [인식위치] ${WatchZones.summary(this)}  (기본 = 이 기기 기본 위치 사용 중 · 보스는 이 안에서만, 로비·배속은 전체 화면에서 찾습니다)")
-        warnMissingZones(true)
+        // v5.0: 가로 화면이면 세로 게임 화면부터 찾아 본 다음(첫 화면 분석 때) 위치가 없는지 알린다
+        resetGameArea()
+    }
+
+    // ── 가로 화면 속 세로 게임 화면 (v5.0) ─────────────────────────
+
+    private var areaCheckAt = 0L
+    private var areaSeenAt = 0L
+    private var areaStartAt = 0L
+    /** 시작 직후 '인식위치 없음' 안내를 세로 게임 화면 찾기가 끝난 뒤로 미루는 중 */
+    private var areaPending = false
+
+    private fun resetGameArea() {
+        Bus.gameArea = null
+        areaCheckAt = 0L; areaSeenAt = 0L
+        areaStartAt = System.currentTimeMillis()
+        areaPending = true
+    }
+
+    /**
+     * 가로 화면(w > h)일 때 양옆 검은 띠를 빼고 세로 게임 화면이 있는 가로 범위를 찾아 Bus.gameArea 에 둔다.
+     * 뮤뮤플레이어를 가로로 켜 둔 상태에서도 '세로 기준' 기본 인식위치·보스 사진 줄 자리를 쓰기 위한 것이다.
+     * 사용자가 저장해 둔 가로 위치는 그대로 우선한다 (WatchZones.effective).
+     */
+    private fun updateGameArea(scr: Mat, now: Long) {
+        val w = scr.cols()
+        val h = scr.rows()
+        if (w <= h) {
+            if (Bus.gameArea != null) { Bus.gameArea = null; Bus.settingsChanged() }
+            if (areaPending) { areaPending = false; warnMissingZones(true) }
+            return
+        }
+        if (now < areaCheckAt) return
+        areaCheckAt = now + AREA_CHECK_MS
+        val cols = CvOps.columnBright(scr)
+        val found = if (cols != null) GameArea.findPortrait(cols, h) else null
+        val old = Bus.gameArea
+        if (found != null) {
+            areaSeenAt = now
+            val l = found[0].toFloat() / w
+            val r = found[1].toFloat() / w
+            // 조금씩 흔들리는 것은 무시한다 (기본 위치가 계속 바뀌지 않게)
+            if (old == null || kotlin.math.abs(old[0] - l) > 0.015f || kotlin.math.abs(old[1] - r) > 0.015f) {
+                Bus.gameArea = floatArrayOf(l, r)
+                Bus.log("🧭 [가로 화면] 세로 게임 화면을 찾았습니다. (화면 가로 ${(l * 100).toInt()}% ~ ${(r * 100).toInt()}%) " +
+                        "세로 기준 기본 인식위치를 이 안에 맞춰 씁니다. (저장해 둔 위치가 있으면 그대로 씁니다)")
+                Bus.settingsChanged()
+            }
+            if (areaPending) { areaPending = false; warnMissingZones(true) }
+        } else {
+            if (old != null && now - areaSeenAt > AREA_KEEP_MS) {
+                Bus.gameArea = null
+                Bus.log("🧭 [가로 화면] 세로 게임 화면(양옆 검은 띠)이 더는 보이지 않아 가로 전체 화면 기준으로 돌아갑니다.")
+                Bus.settingsChanged()
+            }
+            if (areaPending && Bus.gameArea == null && now - areaStartAt >= AREA_WAIT_MS) {
+                areaPending = false
+                warnMissingZones(true)
+            }
+        }
     }
 
     private fun warnMissingZones(notify: Boolean) {
         val miss = WatchZones.missingFor(this, session.mode)
         if (miss.isEmpty()) return
         Bus.log("⚠️ [인식위치 없음] ${session.mode.label} 모드에 필요한 ${miss.joinToString(", ")} 위치가 이 화면 방향에는 없어서 " +
-                "그 보스는 인식하지 않습니다. (가로 화면은 [보스설정 → 인식위치] 에서 한 번 저장해야 합니다)")
+                "그 보스는 인식하지 않습니다. (가로 화면은 [보스설정 → 인식위치] 에서 한 번 저장해야 합니다. 세로 게임 화면이 가로 화면 가운데에 검은 띠와 함께 보이면 자동으로 찾아 기본 위치를 씁니다)")
         if (notify) Bus.notice("${miss.joinToString("·")} 인식위치가 없어 보스를 찾지 않습니다.")
     }
 
@@ -1537,6 +1600,11 @@ class CaptureService : Service() {
 
         /** 로비가 이 시간 동안 안 보여야 로비를 벗어난 것으로 본다 */
         private const val LOBBY_EXIT_MS = 2500L
+
+        /** 가로 화면 속 세로 게임 화면 검사 간격 / 못 찾아도 이전 값을 유지하는 시간 / 시작 후 기다리는 시간 (v5.0) */
+        private const val AREA_CHECK_MS = 2000L
+        private const val AREA_KEEP_MS = 20000L
+        private const val AREA_WAIT_MS = 8000L
 
         /** 로비 검사 간격 (PC 는 0.5초마다) */
         private const val LOBBY_CHECK_MS = 600L

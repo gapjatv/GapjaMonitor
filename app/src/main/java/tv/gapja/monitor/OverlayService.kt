@@ -291,16 +291,33 @@ class OverlayService : Service() {
         if (remain != null) removeRemain()
     }
 
-    /** 이 모드에서 한 번도 옮기지 않았으면 화면 오른쪽 끝에 붙인다 */
+    /**
+     * 이 모드에서 한 번도 옮기지 않았으면 화면 오른쪽 끝에 붙인다.
+     * v5.0: 가로 화면 속에 세로 게임 화면(양옆 검은 띠)이 있으면 그 게임 화면의 오른쪽 끝에 붙인다 (세로 기준).
+     */
     private fun placeStripRightIfNew(v: BossStripView) {
         if (Prefs.hasOverlayPos(this)) return
         v.post {
             val lp = stripLp ?: return@post
             if (strip !== v || Prefs.hasOverlayPos(this) || v.width <= 0) return@post
             val (sw, _) = screenSize()
-            lp.x = max(0, sw - v.width - dp(8))
+            val right = Bus.gameArea?.let { (it[1] * sw).toInt().coerceIn(1, sw) } ?: sw
+            lp.x = max(0, right - v.width - dp(8))
             try { wm?.updateViewLayout(v, lp) } catch (_: Exception) {}
         }
+    }
+
+    /** 마지막으로 보스 사진 줄 기본 자리에 반영한 세로 게임 화면 (v5.0) — 같으면 다시 맞추지 않는다 */
+    private var stripAreaKey = 0
+
+    /** 세로 게임 화면을 새로 찾았거나 사라졌으면, 위치를 옮긴 적 없는 보스 사진 줄을 기본 자리로 다시 붙인다 */
+    private fun syncStripToGameArea() {
+        val a = Bus.gameArea
+        val key = if (a == null) 0 else (a[0] * 1000).toInt() * 1000 + (a[1] * 1000).toInt() + 1
+        if (key == stripAreaKey) return
+        stripAreaKey = key
+        val v = strip ?: return
+        if (!editing && !Prefs.hasOverlayPos(this)) placeStripRightIfNew(v)
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -1510,6 +1527,7 @@ class OverlayService : Service() {
         applyStripTouchMode()
         refreshMenu()
         syncLayoutMode()
+        syncStripToGameArea()
         syncRemain()
         val v = strip ?: return
         val lp = stripLp ?: return

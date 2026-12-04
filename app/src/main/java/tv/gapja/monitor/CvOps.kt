@@ -92,6 +92,28 @@ object CvOps : ImageOps<Mat> {
         }
     }
 
+    /**
+     * 열마다 '어둡지 않은 칸'의 비율(0~1) — 가로 화면 속 검은 띠 찾기용 (v5.0).
+     * 그레이스케일 Mat 만 받는다.
+     */
+    fun columnBright(gray: Mat, darkBelow: Double = 20.0): DoubleArray? {
+        if (gray.empty() || gray.channels() != 1) return null
+        val bin = Mat()
+        val col = Mat()
+        return try {
+            Imgproc.threshold(gray, bin, darkBelow, 1.0, Imgproc.THRESH_BINARY)
+            Core.reduce(bin, col, 0, Core.REDUCE_AVG, CvType.CV_32F)
+            val n = col.cols()
+            val arr = FloatArray(n)
+            col.get(0, 0, arr)
+            DoubleArray(n) { arr[it].toDouble() }
+        } catch (_: Exception) {
+            null
+        } finally {
+            bin.release(); col.release()
+        }
+    }
+
     /** ARGB_8888 바이트 버퍼를 그레이스케일 Mat 으로 */
     fun fromRgba(buffer: java.nio.ByteBuffer, width: Int, height: Int, rowStride: Int): Mat {
         val rowPadding = rowStride - width * 4

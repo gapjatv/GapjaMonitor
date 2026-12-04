@@ -20,7 +20,8 @@ import tv.gapja.monitor.core.GameMode
  * 해상도가 달라도 그대로 쓰인다.
  *
  * v3.7: 처음 설치했을 때(저장한 값이 없을 때)는 기기 종류(핸드폰 / 뮤뮤)별 기본 위치를 그대로 쓴다.
- *       (세로 화면 기준 — 가로 화면은 저장한 값이 있을 때만 쓴다)
+ *       (세로 화면 기준 — 가로 화면은 저장한 값이 있을 때만 쓴다.
+ *        v5.0: 단, 가로 화면 안에 세로 게임 화면(양옆 검은 띠)이 있으면 세로 기준 기본 자리를 그 안에 맞춰 쓴다)
  *       사용자가 바꿔서 저장하면 그 값이 우선이고, [위치 지우기] 를 하면 기본 위치로 돌아온다.
  */
 object WatchZones {
@@ -67,6 +68,18 @@ object WatchZones {
         return (table[zone] ?: floatArrayOf(0.3f, 0.15f, 0.7f, 0.3f)).copyOf()
     }
 
+    /**
+     * 화면 방향에 맞는 기본 자리 (v5.0).
+     *   • 세로 화면: 이 기기의 기본 자리
+     *   • 가로 화면: 가로 화면 속에서 세로 게임 화면(양옆 검은 띠)을 찾았을 때만 — 세로 기준 기본 자리를 그 안으로 옮긴 값
+     *     (못 찾았으면 null → 예전처럼 가로 화면은 저장한 값이 있을 때만 인식)
+     */
+    fun defaultFor(zone: String, land: Boolean): FloatArray? {
+        if (!land) return defaultRect(zone)
+        val a = Bus.gameArea ?: return null
+        return tv.gapja.monitor.core.GameArea.mapRect(defaultRect(zone), a[0], a[1])
+    }
+
     /** 자르기 화면 목록에 보이는 이름 */
     fun label(zone: String): String = "📐 $zone 인식위치"
 
@@ -109,12 +122,12 @@ object WatchZones {
      */
     fun effective(ctx: Context, zone: String, land: Boolean): FloatArray? {
         saved(ctx, zone, land)?.let { return it.copyOf(4) }
-        return if (land) null else defaultRect(zone)
+        return defaultFor(zone, land)
     }
 
     /** 편집 화면에서 처음 보여 줄 위치 — 등록한 값이 있으면 그것(마지막 설정), 없으면 기본 자리 */
     fun current(ctx: Context, zone: String, land: Boolean): FloatArray =
-        saved(ctx, zone, land)?.copyOf(4) ?: defaultRect(zone)
+        saved(ctx, zone, land)?.copyOf(4) ?: defaultFor(zone, land) ?: defaultRect(zone)
 
     /** 사용자가 직접 저장한 값이 있는지 (없으면 기본 위치를 쓰는 중) */
     fun isRegistered(ctx: Context, zone: String): Boolean = raw(ctx, zone) != null
