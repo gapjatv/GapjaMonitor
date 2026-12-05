@@ -52,6 +52,8 @@ object StatsSync {
      */
     fun syncAsync(ctx: Context, force: Boolean = false, minGapMs: Long = 20_000L, cb: (() -> Unit)? = null) {
         val app = ctx.applicationContext
+        // v5.1: 깃허브 열쇠가 없어도, 배포용 사용자 기록 합산은 따로 받아 온다 (실패해도 조용히 넘어감)
+        try { Pool.refreshAsync(app, force, minGapMs) } catch (_: Throwable) {}
         if (!active(app)) { cb?.invoke(); return }
         val now = System.currentTimeMillis()
         if (!force && now - lastRunMs < minGapMs) { cb?.invoke(); return }
@@ -194,7 +196,7 @@ object StatsSync {
                     "PC·폰·뮤뮤 통계가 자동으로 합쳐집니다."
         }
         val m = StatsRepo.merged(ctx)
-        val others = StatsRepo.remoteNames(ctx).map { StatsRepo.sourceOf(it) }
+        val others = StatsRepo.remoteNames(ctx).map { StatsRepo.sourceOf(it).let { n -> if (n == "dist") "배포용 사용자" else n } }
         val sb = StringBuilder()
         sb.append("☁️ 통계 자동 동기화 켜짐 (이 기기: ${me()})\n")
         sb.append("합산 침공 ${m.invasion.games}판 (80라운드까지 간 판 ${m.invasion.reachedSlot(8)}판) · 태초 ${m.normal.games}판\n")
