@@ -163,12 +163,8 @@ class CaptureService : Service() {
                 Bus.onState(session, seq)
             }
             // 결제·금융 앱이 앞에 떴다 (접근성이 켜져 있을 때 알아챈다) — 화면 공유를 바로 끊는다
-            ACTION_SECURE_APP -> {
-                val pkg = intent.getStringExtra(EXTRA_PKG) ?: ""
-                handlerOn().post { if (running) autoStop("결제·금융 앱이 열려 감시를 멈췄습니다.",
-                    "결제·금융 앱($pkg)이 열려 감시를 멈췄습니다. (화면 공유 때문에 결제가 막히지 않게) " +
-                            "게임을 다시 하려면 [보스설정 → 시작]") }
-            }
+            // (자동 멈춤은 없앴다 — 결제·금융 앱 알림은 무시한다. 멈춤·일시정지는 버튼으로만)
+            ACTION_SECURE_APP -> {}
             ACTION_RESUME -> handlerOn().post {
                 lastActiveAt = System.currentTimeMillis()
                 paused = false; Bus.paused = false
@@ -272,6 +268,7 @@ class CaptureService : Service() {
         lastActiveAt = System.currentTimeMillis()
         handlerOn().removeCallbacks(idleTicker)
         handlerOn().postDelayed(idleTicker, IDLE_TICK_MS)
+        Pool.sessionBegin(this)   // v5.2: 운영 시간 기록 시작
         updateNotification("감시 중 · ${session.mode.label} (${PcDefaults.speedLabel(session.mode, Prefs.speedLock(this))})")
     }
 
@@ -447,6 +444,7 @@ class CaptureService : Service() {
         if (!running && projection == null) return
         running = false
         handler?.removeCallbacks(idleTicker)
+        Pool.sessionEnd(this)   // 운영 시간 기록 마무리
         viaA11y = false
         endGame()
         try { virtualDisplay?.release() } catch (_: Exception) {}
@@ -696,6 +694,7 @@ class CaptureService : Service() {
             val now = System.currentTimeMillis()
             // 자르기 화면을 보는 중에는 쉬는 것이 아니다
             if (Bus.cropVisible || Bus.zoneEditing) lastActiveAt = now
+            Pool.sessionBeat(this@CaptureService)   // 운영 시간 기록 (10분마다 서버로)
             val min = Prefs.idleStopMin(this@CaptureService)
             if (min > 0 && now - lastActiveAt >= min * 60_000L) {
                 autoStop("${min}분 동안 인식이 없어 감시를 멈췄습니다.",
@@ -1437,6 +1436,7 @@ class CaptureService : Service() {
                 Bus.log("🗂 [시퀀스 기록] 이번 판 순서를 저장했습니다. " +
                         "(메인 ${r.main.size}마리 / 특수 ${r.special.size}마리, " +
                         "누적 ${seq.games.size}판)")
+                Pool.enqueueGame(this, r)   // v5.2: 이 판 기록을 서버 시트에 남긴다 (앱 종류 dev 로 표시, 합산 통계에는 안 넣음)
             }
         }
         session.reset()

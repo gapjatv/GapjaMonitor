@@ -579,16 +579,6 @@ class MainActivity : AppCompatActivity() {
         col.addView(body("기본은 2배속 고정 (태초는 항상 2배속, 침공은 앞 ${PcDefaults.INVASION_EARLY_2X_PCT}% 구간만 2배속). " +
                 "누르면 화면의 배속 표시를 읽는 자동 인식으로 바뀝니다."))
 
-        // ── 결제 앱 보호 (v3.2) ──
-        col.addView(h("결제 앱 보호"))
-        col.addView(body("감시 중에는 '화면 공유' 때문에 삼성페이·은행·간편결제 앱이 막힐 수 있습니다. " +
-                "게임을 안 하는 동안에는 자동으로 감시를 멈춰서 화면 공유를 끊습니다. (멈춘 뒤에는 게임 위 [보스설정 → 시작])"))
-        col.addView(slider("자동 멈춤 — 인식이 없으면 (0=끔)", 0, 60, Prefs.idleStopMin(this), "분") {
-            Prefs.setIdleStopMin(this, it)
-        })
-        col.addView(check("결제·금융 앱이 열리면 바로 멈춤  (인식 방식을 '접근성' 으로 켜 둔 경우에만 알아챕니다)",
-            Prefs.stopOnSecureApp(this)) { Prefs.setStopOnSecureApp(this, it) })
-
         // ── 보스 사진 표시 ──
         col.addView(h("보스 사진 표시"))
         col.addView(check("보스 사진 전체 표시  (끄면 음성만)", Prefs.overlayShowAll(this)) {

@@ -530,12 +530,12 @@ object Prefs {
     // ── 결제 앱 보호 (v3.2) ─────────────────────────────────────
 
     /** 로비·보스가 이 시간(분) 동안 인식되지 않으면 감시를 자동으로 멈춘다 (0 = 끔) */
-    fun idleStopMin(ctx: Context): Int = sp(ctx).getInt("idle_stop_min", 10)
+    fun idleStopMin(ctx: Context): Int = 0   // 자동 멈춤은 없앴다 — 멈춤·일시정지는 버튼으로만 (저장된 옛 값은 무시)
 
     fun setIdleStopMin(ctx: Context, v: Int) = sp(ctx).edit().putInt("idle_stop_min", v).apply()
 
     /** 결제·금융 앱이 열리면 감시를 멈출지 (접근성이 켜져 있을 때만 알아챈다) */
-    fun stopOnSecureApp(ctx: Context): Boolean = sp(ctx).getBoolean("stop_secure_app", true)
+    fun stopOnSecureApp(ctx: Context): Boolean = false   // 결제 앱 자동 멈춤도 없앴다 (버튼으로만)
 
     fun setStopOnSecureApp(ctx: Context, v: Boolean) = sp(ctx).edit().putBoolean("stop_secure_app", v).apply()
 
