@@ -647,6 +647,10 @@ class MainActivity : AppCompatActivity() {
         col.addView(btn("🎵 보스별 음성 · 멘트 바꾸기 (인식 · 경보 · 멘트 · 80R 멘트)", "#8E44AD") {
             startActivity(Intent(this, VoiceActivity::class.java))
         })
+        // v5.3: 능력치 알림 (방깍 · 공증 · 공속 · 마법회복)
+        col.addView(btn("📊 능력치 알림 설정 (방깍 · 공증 · 공속 · 마법회복 · 공증 터짐)", "#D35400") {
+            startActivity(Intent(this, StatActivity::class.java))
+        })
         col.addView(TextView(this).apply {
             text = "ⓘ [MP3 추가] 는 파일 이름으로 여러 개를 한꺼번에 넣는 기능입니다. 이름이 정확히 같아야 적용돼요.\n" +
                     "  • 보스 인식 음성(보스가 처음 나올 때): 보스이름.mp3\n" +

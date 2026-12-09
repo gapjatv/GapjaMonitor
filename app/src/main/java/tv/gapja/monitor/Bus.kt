@@ -75,6 +75,20 @@ object Bus {
 
     const val REMAIN_FADE_MS = 700L
 
+    // ── 능력치 알림 (v5.3) ──
+
+    /** 확정된 능력치 값 (key → 숫자). 비어 있으면 아직 못 읽음 · 로비에서 비운다 */
+    @Volatile var stats: Map<String, Int> = emptyMap()
+
+    /** 공증 터짐을 알린 시각 (능력치 창의 공증 숫자를 잠깐 빨갛게) */
+    @Volatile var statCrashAt: Long = 0L
+
+    fun setStats(m: Map<String, Int>) { main.post { stats = m; fireChange() } }
+
+    fun clearStats() { main.post { if (stats.isNotEmpty()) { stats = emptyMap(); fireChange() } } }
+
+    fun statCrash() { main.post { statCrashAt = android.os.SystemClock.uptimeMillis(); fireChange() } }
+
     /** 일시정지 중인지 (보스설정 메뉴 글자를 바꾼다) */
     @Volatile var paused: Boolean = false
 

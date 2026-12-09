@@ -34,6 +34,7 @@ import android.widget.TextView
 import android.widget.Toast
 import tv.gapja.monitor.core.BossCatalog
 import tv.gapja.monitor.core.GameMode
+import tv.gapja.monitor.core.StatTiers
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -81,6 +82,10 @@ class OverlayService : Service() {
     /** 남은 보스(80R 예상) 사진 창 */
     private var remain: RemainView? = null
     private var remainLp: WindowManager.LayoutParams? = null
+
+    /** 능력치 창 (v5.3) — 방깍 · 공증 · 공속 · 마법회복 */
+    private var statView: StatView? = null
+    private var statLp: WindowManager.LayoutParams? = null
 
     private var editing = false
 
@@ -209,6 +214,7 @@ class OverlayService : Service() {
         hideLoading()
         hideNotice()
         removeRemain()
+        removeStat()
         main.removeCallbacks(resizeTick); rsActive = false; rsTickPosted = false
         liveD = -1; liveLen = -1
         fadingPreview = false
@@ -1204,6 +1210,24 @@ class OverlayService : Service() {
         box.addView(check("태초 80R 확정 안내 (60R 보스 5초 후 화면·음성)", { Prefs.normal80Enabled(this) }) {
             Prefs.setNormal80Enabled(this, it)
         })
+        // v5.3: 능력치 창 보이기 · 능력치별 음성 사용
+        box.addView(check("능력치 화면 보이기 (방깍·공증·공속·마법회복)", { Prefs.statShow(this) }) {
+            Prefs.setStatShow(this, it)
+        })
+        val statVoiceRow = LinearLayout(uiCtx).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        statVoiceRow.addView(label("음성 ").apply { textSize = 11f })
+        for (st in StatTiers.ALL) {
+            statVoiceRow.addView(CheckBox(uiCtx).apply {
+                text = st.label; setTextColor(Color.WHITE); textSize = 11f
+                minHeight = 0; minimumHeight = 0; setPadding(0, 0, 0, 0)
+                isChecked = Prefs.statVoiceOn(this@OverlayService, st)
+                setOnCheckedChangeListener { _, v -> Prefs.setStatVoiceOn(this@OverlayService, st, v) }
+            }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        }
+        box.addView(statVoiceRow)
+        box.addView(label("구간 체크 · 목소리 바꾸기 · 공증 터짐 기준은 앱의 [📊 능력치 알림 설정] 에서 합니다.").apply {
+            textSize = 10f; setTypeface(typeface, Typeface.NORMAL); setTextColor(Color.parseColor("#FF8C9BA6"))
+        })
 
         // [보스설정] 버튼 크기
         val btnLabel = label("")
@@ -1266,6 +1290,7 @@ class OverlayService : Service() {
         }
         again(zoneView, zoneLp)
         again(remain, remainLp)
+        again(statView, statLp)
         again(panel, panelLp)
         again(strip, stripLp)
         again(chip, chipLp)
@@ -1529,6 +1554,7 @@ class OverlayService : Service() {
         syncLayoutMode()
         syncStripToGameArea()
         syncRemain()
+        syncStat()
         val v = strip ?: return
         val lp = stripLp ?: return
         // [음성만] 이면 보스 사진을 숨긴다 (위치조절 중에는 예시를 보여 준다)
@@ -1588,6 +1614,7 @@ class OverlayService : Service() {
         // 흐려지는 중에는 애니메이션이 투명도를 맡는다
         if (!fadingPreview) strip?.let { if (it.alpha != a) it.alpha = a }
         remain?.let { if (!remainFadeRunning && it.alpha != a) it.alpha = a }
+        statView?.let { if (!statFadeRunning && it.alpha != a) it.alpha = a }
     }
 
     // ── 남은 보스 4마리 (80R 예상) 창 ───────────────────────────────
@@ -1800,6 +1827,185 @@ class OverlayService : Service() {
         remainShownItems = emptyList(); remainShownEditing = false
     }
 
+    // ── 능력치 창 (v5.3) ─────────────────────────────────────────
+    //
+    // 방깍 · 공증 · 공속 · 마법회복 아이콘과 지금 숫자. 80R 예상보스 창처럼 [위치조절] 에서 옮기고 점 8개로 크기를 바꾼다.
+    //   • 보스가 처음 인식되거나 능력치를 읽으면 나타난다 · 로비가 인식되면 (보스 초기화처럼) 사라진다
+    //   • [위치조절] 을 끝냈을 때 예시만 보이던 창은 천천히 흐려지며 사라진다
+    //   • 평소에는 터치를 통과시킨다 (게임을 가리지 않음)
+
+    private var statShownEditing = false
+    private var statFadeRunning = false
+    private var stX = 0f; private var stY = 0f; private var stW = 0f; private var stH = 0f
+    private var stTx = 0f; private var stTy = 0f; private var stTw = 0f; private var stTh = 0f
+    private var stTickPosted = false
+
+    private fun syncStat() {
+        val on = Prefs.statEnabled(this) && Prefs.statShow(this)
+        val hasData = Bus.stats.isNotEmpty() || Bus.activated.isNotEmpty()
+        val want = on && ((hasData && !Bus.lobby && !Prefs.voiceOnly(this)) || editing)
+        if (!want) {
+            val ev = statView
+            if (ev != null && statShownEditing && !statFadeRunning && on) {
+                // [위치조절] 을 끝냈는데 보여 줄 숫자가 없으면 예시가 2초 동안 천천히 흐려지며 사라진다
+                statFadeRunning = true
+                statShownEditing = false
+                ev.update(StatView.SAMPLE, false, 0L)
+                applyStatTouchMode()
+                ev.animate().cancel()
+                ev.animate().alpha(0f).setDuration(PREVIEW_FADE_MS).withEndAction {
+                    if (statFadeRunning) removeStat()
+                }.start()
+            } else if (!statFadeRunning) removeStat()
+            return
+        }
+        // 흐려지는 중에 진짜 숫자가 오면 다시 또렷하게
+        if (statFadeRunning) {
+            statFadeRunning = false
+            statView?.let { it.animate().cancel(); it.alpha = Prefs.bossOpacity(this) / 100f }
+        }
+        var created = false
+        if (statView == null) { buildStat(); created = true }
+        val v = statView ?: return
+        val values = if (editing && Bus.stats.isEmpty()) StatView.SAMPLE else Bus.stats
+        statShownEditing = editing
+        v.update(values, editing, Bus.statCrashAt + STAT_CRASH_RED_MS)
+        applyStatTouchMode()
+        if (created) applyBossOpacity()
+        if (created && editing) restack()
+    }
+
+    private fun statFlags(): Int = if (editing) editFlags else normalFlags
+
+    private fun statWinAlpha(): Float = if (editing || useA11yWin) 1f else 0.8f
+
+    private fun applyStatTouchMode() {
+        val lp = statLp ?: return
+        val f = statFlags(); val a = statWinAlpha()
+        if (lp.flags == f && lp.alpha == a) return
+        lp.flags = f; lp.alpha = a
+        try { wm?.updateViewLayout(statView, lp) } catch (_: Exception) {}
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun buildStat() {
+        val v = StatView(uiCtx)
+        statView = v
+        val (sw, sh) = screenSize()
+        val saved = Prefs.statRect(this)
+        val w: Int; val h: Int; val x: Int; val y: Int
+        if (saved != null) {
+            x = saved[0]; y = saved[1]; w = dp(saved[2]); h = dp(saved[3])
+        } else {
+            // 처음: 가로 한 줄 (한 칸 46dp) — 게임 능력치 줄 조금 위, 가운데
+            w = dp(4 * 46 + 3 * 4 + 20); h = dp((46 * StatView.CELL_H).toInt() + 20 + 25)
+            val area = Bus.gameArea
+            val cx = if (area != null) ((area[0] + area[1]) / 2f * sw).toInt() else sw / 2
+            x = max(0, cx - w / 2); y = (sh * 0.60f).toInt()
+        }
+        val minW = dp(56); val minH = dp(56)
+        val cw = w.coerceIn(minW, sw); val ch = h.coerceIn(minH, sh)
+        statLp = WindowManager.LayoutParams(
+            cw, ch, overlayType(), statFlags(), PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            this.x = x.coerceIn(-cw / 2, max(0, sw - cw / 2)); this.y = y.coerceIn(0, max(0, sh - ch / 2))
+            alpha = statWinAlpha()
+        }
+        statLp?.let {
+            stX = it.x.toFloat(); stY = it.y.toFloat(); stW = it.width.toFloat(); stH = it.height.toFloat()
+            stTx = stX; stTy = stY; stTw = stW; stTh = stH
+        }
+
+        var handle = 0
+        var sx = 0f; var sy = 0f
+        var ox = 0f; var oy = 0f; var w0 = 0f; var h0 = 0f
+        v.setOnTouchListener { _, ev ->
+            val lp = statLp ?: return@setOnTouchListener false
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    handle = v.hitHandle(ev.x, ev.y)
+                    sx = ev.rawX; sy = ev.rawY
+                    ox = stTx; oy = stTy; w0 = stTw; h0 = stTh
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = ev.rawX - sx; val dy = ev.rawY - sy
+                    val (scw, sch) = screenSize()
+                    if (handle == 0) {
+                        stTx = ox + dx; stTy = oy + dy
+                        stX = stTx; stY = stTy
+                        lp.x = stX.roundToInt(); lp.y = stY.roundToInt()
+                        try { wm?.updateViewLayout(v, lp) } catch (_: Exception) {}
+                    } else {
+                        val k = RESIZE_DAMPING
+                        var nw = w0; var nh = h0
+                        if ((handle and BossStripView.H_RIGHT) != 0) nw = w0 + dx * k
+                        if ((handle and BossStripView.H_LEFT) != 0) nw = w0 - dx * k
+                        if ((handle and BossStripView.H_BOTTOM) != 0) nh = h0 + dy * k
+                        if ((handle and BossStripView.H_TOP) != 0) nh = h0 - dy * k
+                        nw = nw.coerceIn(minW.toFloat(), scw.toFloat())
+                        nh = nh.coerceIn(minH.toFloat(), sch.toFloat())
+                        stTw = nw; stTh = nh
+                        stTx = if ((handle and BossStripView.H_LEFT) != 0) ox + (w0 - nw) else ox
+                        stTy = if ((handle and BossStripView.H_TOP) != 0) oy + (h0 - nh) else oy
+                        ensureStatTick()
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (handle != 0) ensureStatTick()
+                    val dens = resources.displayMetrics.density
+                    Prefs.setStatRect(this, stTx.roundToInt(), stTy.roundToInt(),
+                        (stTw / dens).roundToInt(), (stTh / dens).roundToInt())
+                    handle = 0
+                    true
+                }
+                else -> false
+            }
+        }
+        try {
+            wm?.addView(v, statLp)
+        } catch (e: Exception) {
+            statView = null; statLp = null
+            Bus.log("⚠️ 능력치 창을 띄우지 못했습니다: ${e.javaClass.simpleName}")
+        }
+    }
+
+    private fun ensureStatTick() {
+        if (stTickPosted) return
+        stTickPosted = true
+        main.post(statTick)
+    }
+
+    /** 창 크기를 목표 크기로 조금씩 다가가게 한다 (부드럽게) */
+    private val statTick = object : Runnable {
+        override fun run() {
+            stTickPosted = false
+            val v = statView ?: return
+            val lp = statLp ?: return
+            fun step(c: Float, t: Float): Float {
+                val n = c + (t - c) * RESIZE_EASE
+                return if (kotlin.math.abs(t - n) < 0.6f) t else n
+            }
+            stX = step(stX, stTx); stY = step(stY, stTy)
+            stW = step(stW, stTw); stH = step(stH, stTh)
+            lp.x = stX.roundToInt(); lp.y = stY.roundToInt()
+            lp.width = stW.roundToInt(); lp.height = stH.roundToInt()
+            try { wm?.updateViewLayout(v, lp) } catch (_: Exception) {}
+            if (stX != stTx || stY != stTy || stW != stTw || stH != stTh) {
+                stTickPosted = true
+                main.postDelayed(this, 16)
+            }
+        }
+    }
+
+    private fun removeStat() {
+        main.removeCallbacks(statTick); stTickPosted = false
+        statView?.let { it.animate().cancel(); try { wm?.removeView(it) } catch (_: Exception) {} }
+        statView = null; statLp = null; statFadeRunning = false; statShownEditing = false
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     /** 태블릿을 돌리면 화면 밖으로 나간 사진 줄·버튼을 안으로 들여온다 */
@@ -1820,6 +2026,13 @@ class OverlayService : Service() {
             rmX = lp.x.toFloat(); rmY = lp.y.toFloat(); rmW = lp.width.toFloat(); rmH = lp.height.toFloat()
             rmTx = rmX; rmTy = rmY; rmTw = rmW; rmTh = rmH
             remain?.let { v -> try { wm?.updateViewLayout(v, lp) } catch (_: Exception) {} }
+        }
+        statLp?.let { lp ->
+            lp.width = min(lp.width, sw); lp.height = min(lp.height, sh)
+            lp.x = lp.x.coerceIn(0, max(0, sw - lp.width)); lp.y = lp.y.coerceIn(0, max(0, sh - lp.height))
+            stX = lp.x.toFloat(); stY = lp.y.toFloat(); stW = lp.width.toFloat(); stH = lp.height.toFloat()
+            stTx = stX; stTy = stY; stTw = stW; stTh = stH
+            statView?.let { v -> try { wm?.updateViewLayout(v, lp) } catch (_: Exception) {} }
         }
         render()
     }
@@ -1842,6 +2055,7 @@ class OverlayService : Service() {
         main.removeCallbacks(clearFlash)
         main.removeCallbacks(resizeTick)
         main.removeCallbacks(remainTick)
+        main.removeCallbacks(statTick)
         hideLoading()
         hideNotice()
         Bus.onCropOpened = null
@@ -1852,6 +2066,8 @@ class OverlayService : Service() {
         Bus.zoneEditing = false
         hidePanel()
         try { if (remain != null) wm?.removeView(remain) } catch (_: Exception) {}
+        try { if (statView != null) wm?.removeView(statView) } catch (_: Exception) {}
+        statView = null
         try { if (strip != null) wm?.removeView(strip) } catch (_: Exception) {}
         try { if (chip != null) wm?.removeView(chip) } catch (_: Exception) {}
         strip = null; chip = null
@@ -1871,6 +2087,9 @@ class OverlayService : Service() {
 
         /** 위치조절 완료 후 예시 사진이 사라지는 데 걸리는 시간 */
         private const val PREVIEW_FADE_MS = 2000L
+
+        /** 공증 터짐 때 능력치 창의 공증 숫자를 빨갛게 보이는 시간 (v5.3) */
+        private const val STAT_CRASH_RED_MS = 2500L
 
         /** 인식위치 완료 후 박스가 천천히 사라지는 데 걸리는 시간 — 다 사라지면 인식을 다시 시작한다 (v3.6) */
         private const val ZONE_FADE_MS = 2200L

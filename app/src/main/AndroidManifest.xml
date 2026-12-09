@@ -81,6 +81,12 @@
             android:exported="false"
             android:label="보스별 음성" />
 
+        <!-- 능력치 알림 설정 (방깍·공증·공속·마법회복 구간 체크 · 음성 바꾸기 · 공증 터짐, v5.3) -->
+        <activity
+            android:name=".StatActivity"
+            android:exported="false"
+            android:label="능력치 알림" />
+
         <!-- 캡처함 — 게임 중 저장한 화면을 나중에 잘라 등록 -->
         <activity
             android:name=".SnapsActivity"

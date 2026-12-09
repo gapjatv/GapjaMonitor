@@ -33,6 +33,8 @@ import tv.gapja.monitor.core.MatchOutcome
 import tv.gapja.monitor.core.Matcher
 import tv.gapja.monitor.core.Predictor
 import tv.gapja.monitor.core.SeqStore
+import tv.gapja.monitor.core.StatTiers
+import tv.gapja.monitor.core.StatTracker
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -115,6 +117,17 @@ class CaptureService : Service() {
     /** 판이 바뀔 때마다 올라간다 — 이전 판 경보가 새 판에 울리지 않게 */
     private var gameGen = 0
     private var warnTickerPosted = false
+
+    // ── 능력치 알림 (v5.3) — 방깍 · 공증 · 공속 · 마법회복 ──
+    private var statReader: StatReader? = null
+    private var statReaderTried = false
+    private val statTrackers: Map<String, StatTracker> = StatTiers.ALL.associate { it.key to StatTracker() }
+    /** 다음에 능력치 줄을 읽을 시각 (1초에 한 번) */
+    private var statNextAt = 0L
+    /** 이번 장에서 잘라 둔 능력치 띠 (색, 원래 크기) — analyze 가 쓰고 푼다 */
+    private var statBand: Mat? = null
+    private var statBandScale = 1.0
+    private var statWarned = false
 
     override fun onCreate() {
         super.onCreate()
@@ -373,6 +386,7 @@ class CaptureService : Service() {
         bmp.copyPixelsToBuffer(buf)
         buf.rewind()
         if (!handedOff) bmp.recycle()
+        grabStatBand(buf, w, h, w * 4)   // v5.3: 능력치 띠 (색, 원래 크기)
         val full = CvOps.fromRgba(buf, w, h, w * 4)
         val eff = downscale * refScale(w, h)
         val scr = if (kotlin.math.abs(eff - 1.0) < 0.001) full else {
@@ -516,6 +530,8 @@ class CaptureService : Service() {
             }
             // 일시정지 중에는 캡처(사진 찍기)만 되고 인식은 쉰다
             if (paused) return
+            // v5.3: 능력치 숫자는 작아서 줄이면 못 읽는다 — 그 띠만 색 그대로, 원래 크기로 따로 잘라 둔다 (1초에 한 번)
+            grabStatBand(plane.buffer, img.width, img.height, plane.rowStride)
             val full = CvOps.fromRgba(plane.buffer, img.width, img.height, plane.rowStride)
             // 화면을 '짧은 변 1080' 기준으로 맞춘 뒤 축소한다.
             // 그래서 폰·태블릿·뮤뮤플레이어처럼 해상도가 달라도 같은 보스 사진으로 인식된다.
@@ -557,7 +573,7 @@ class CaptureService : Service() {
             if (now >= lobbyNextCheck) {
                 lobbyNextCheck = now + LOBBY_CHECK_MS
                 if (checkLobby(scr, now, lobbyRg)) {
-                    if (!inLobby) Bus.lobby = true
+                    if (!inLobby) { Bus.lobby = true; resetStats() }   // v5.3: 로비면 능력치도 비운다 (보스 초기화처럼)
                     inLobby = true; lobbyLastSeen = now
                     return
                 }
@@ -568,6 +584,9 @@ class CaptureService : Service() {
             }
             // 로비에 있는 동안(로비 그림 속 보스 오인식 방지)과 초기화 직후에는 보스를 찾지 않는다
             if (inLobby || now < lobbyQuietUntil) return
+
+            // v5.3: 능력치 줄 (잘라 둔 띠가 있을 때만 — 1초에 한 번)
+            processStats(now)
 
             // ② 배속 — 배속 고정을 끈 경우만 화면에서 1배속/2배속을 읽는다
             if (!Prefs.speedLock(this) && now >= speedNextCheck) {
@@ -599,6 +618,8 @@ class CaptureService : Service() {
         } finally {
             for (m in made) { try { m.release() } catch (_: Exception) {} }
             scr.release()
+            statBand?.let { try { it.release() } catch (_: Exception) {} }
+            statBand = null
         }
     }
 
@@ -1419,6 +1440,93 @@ class CaptureService : Service() {
         }
     }
 
+    // ── 능력치 알림 (v5.3) ──────────────────────────────────────────
+
+    /** 능력치 띠를 잘라 둘 차례면, 화면 한 장(RGBA)에서 아래쪽 띠만 색 그대로 원래 크기로 잘라 둔다 */
+    private fun grabStatBand(buffer: java.nio.ByteBuffer, w: Int, h: Int, rowStride: Int) {
+        statBand?.let { try { it.release() } catch (_: Exception) {} }
+        statBand = null
+        val now = System.currentTimeMillis()
+        if (now < statNextAt) return
+        statNextAt = now + STAT_READ_MS
+        if (!Prefs.statEnabled(this) || inLobby || Bus.cropVisible || Bus.zoneEditing) return
+        try {
+            // 세로 게임 화면의 가로 범위 — 가로 화면이면 그 안의 세로 게임 화면(양옆 검은 띠 안쪽)
+            var gx0 = 0; var gx1 = w
+            if (w > h) {
+                val a = Bus.gameArea ?: return
+                gx0 = (a[0] * w).toInt(); gx1 = (a[1] * w).toInt()
+            }
+            val gw = gx1 - gx0
+            if (gw < 200) return
+            val y0 = (h * StatReader.BAND_TOP).toInt()
+            val y1 = (h * StatReader.BAND_BOTTOM).toInt()
+            statBand = StatReader.bandFromRgba(buffer, w, h, rowStride, gx0, gx1, y0, y1)
+            statBandScale = gw / StatReader.REF_W
+        } catch (e: Throwable) {
+            statBand = null
+            Log.w(TAG, "능력치 띠 자르기 실패", e)
+        }
+    }
+
+    /** 잘라 둔 능력치 띠를 읽고, 구간이 바뀌었으면 소리로 알린다 */
+    private fun processStats(now: Long) {
+        val band = statBand ?: return
+        statBand = null
+        try {
+            var reader = statReader
+            if (reader == null) {
+                if (statReaderTried) return
+                statReaderTried = true
+                reader = StatReader.load { p -> try { assets.open(p).use { it.readBytes() } } catch (_: Exception) { null } }
+                if (reader == null) {
+                    if (!statWarned) { statWarned = true; Bus.log("⚠️ [능력치] 인식 자료를 불러오지 못해 능력치 알림을 쉽니다.") }
+                    return
+                }
+                statReader = reader
+            }
+            val texts = reader.read(band, statBandScale)
+            var changed = false
+            for (st in StatTiers.ALL) {
+                val v = StatTiers.parse(st, texts[st.key])
+                val crash = if (st == StatTiers.ATK && Prefs.statCrashOn(this)) Prefs.statCrashDrop(this) else 0
+                val r = statTrackers[st.key]?.feed(
+                    v, now, Prefs.statTiers(this, st),
+                    { t -> Prefs.statTierOn(this, st, t) },
+                    downAlso = Prefs.statDownAlso(this),
+                    crashDrop = crash
+                ) ?: continue
+                if (r.changed) changed = true
+                r.crashDrop?.let { drop ->
+                    Bus.log("💥 [공증 터짐] 공증이 ${drop}% 떨어졌습니다. (기준 ${crash}% · 지금 ${v}%)")
+                    speaker.sayStatCrash()
+                    Bus.statCrash()
+                }
+                r.sayTier?.let { tier ->
+                    if (Prefs.statVoiceOn(this, st)) {
+                        Bus.log("📊 [${st.label}] ${v}${if (st.pct) "%" else ""} → ${st.label}$tier 구간")
+                        speaker.sayStatTier(st, tier)
+                    }
+                }
+            }
+            if (changed) {
+                val m = HashMap<String, Int>()
+                for ((k, t) in statTrackers) t.value?.let { m[k] = it }
+                Bus.setStats(m)
+            }
+        } catch (e: Throwable) {
+            Log.w(TAG, "능력치 읽기 실패", e)
+        } finally {
+            try { band.release() } catch (_: Exception) {}
+        }
+    }
+
+    /** 판이 끝났을 때 · 로비 — 능력치를 처음부터 다시 */
+    private fun resetStats() {
+        for (t in statTrackers.values) t.reset()
+        Bus.clearStats()
+    }
+
     /** 판이 끝났을 때 — 순서를 기록하고 초기화한다 */
     private fun endGame() {
         // v4.2: 자동 인식이 있었던 판은 내 통계의 판수·진행 깊이에 더한다 (PC판 record_game_played 와 같은 기준)
@@ -1440,6 +1548,7 @@ class CaptureService : Service() {
             }
         }
         session.reset()
+        resetStats()   // v5.3
         StatsSync.syncAsync(this, force = true)   // v4.2: 한 판이 끝났으니 내 통계를 올리고 다른 기기 통계를 받는다
         streak.clear()
         lastShots.clear()
@@ -1528,6 +1637,8 @@ class CaptureService : Service() {
         try { handler?.removeCallbacks(syncTick) } catch (_: Exception) {}
         try { speaker.release() } catch (_: Exception) {}
         try { thread?.quitSafely() } catch (_: Exception) {}
+        statReader = null   // (분석 스레드가 아직 쓰고 있을 수 있어 직접 풀지 않는다 — 메모리는 자동으로 정리됨)
+        Bus.clearStats()
         super.onDestroy()
     }
 
@@ -1538,6 +1649,9 @@ class CaptureService : Service() {
 
         const val ACTION_START = "tv.gapja.monitor.START"
         const val ACTION_STOP = "tv.gapja.monitor.STOP"
+        /** 능력치 줄을 읽는 간격 (v5.3) */
+        private const val STAT_READ_MS = 1000L
+
         const val ACTION_UNDO = "tv.gapja.monitor.UNDO"
         const val ACTION_RESET = "tv.gapja.monitor.RESET"
         const val ACTION_MODE = "tv.gapja.monitor.MODE"

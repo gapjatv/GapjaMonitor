@@ -13,6 +13,7 @@ import android.util.Log
 import java.io.File
 import java.util.Locale
 import tv.gapja.monitor.core.Predictor
+import tv.gapja.monitor.core.StatTiers
 
 /**
  * 음성 안내.
@@ -527,6 +528,32 @@ class Speaker(private val ctx: Context) {
             .firstOrNull { it.exists() && it.length() > MIN_AUDIO_BYTES }
     }
 
+    // ── 능력치 알림 (v5.3) ─────────────────────────────────────────
+
+    /** 이 구간을 읽을 mp3 — 내가 바꾼 파일 → 앱에 넣어 둔 기본 파일 (없으면 null = 내장 TTS) */
+    fun statVoiceFile(st: StatTiers.Stat, tier: Int): File? = statFile(statFileName(st, tier))
+
+    /** 공증 터짐 mp3 */
+    fun statCrashFile(): File? = statFile(STAT_CRASH_FILE)
+
+    private fun statFile(name: String): File? =
+        listOf(statUser(ctx, name), File(File(ctx.filesDir, "stat_voices"), name))
+            .firstOrNull { it.exists() && it.length() > MIN_AUDIO_BYTES }
+
+    /** 구간 소리 — "공증500.mp3" (없으면 TTS "공증 500") */
+    fun sayStatTier(st: StatTiers.Stat, tier: Int) {
+        val text = "${st.label} $tier"
+        val f = statVoiceFile(st, tier)
+        if (f != null) playFile(f, fallback = text) else ttsSpeak(text, "stat")
+    }
+
+    /** 공증 터짐 소리 — "공증_터짐.mp3" (없으면 TTS) */
+    fun sayStatCrash() {
+        val text = "공증 터짐"
+        val f = statCrashFile()
+        if (f != null) playFile(f, front = true, fallback = text) else ttsSpeak(text, "stat_crash")
+    }
+
     /** 내장 TTS 에 '미디어 소리로 읽어라' 고 알려 주는 값 (setAudioAttributes 를 무시하는 엔진 대비) */
     private fun mediaParams(): Bundle = Bundle().apply {
         putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC)
@@ -582,6 +609,16 @@ class Speaker(private val ctx: Context) {
             key.startsWith(SLOT_LIST) -> "목록_" + key.removePrefix(SLOT_LIST)
             else -> null
         }
+
+        /** 능력치 구간 mp3 이름 (assets/stat_voices 와 같은 규칙) — 공증500.mp3 */
+        fun statFileName(st: StatTiers.Stat, tier: Int): String = "${st.label}$tier.mp3"
+
+        /** 공증 터짐 mp3 이름 */
+        const val STAT_CRASH_FILE = "공증_터짐.mp3"
+
+        /** [능력치 알림 설정] 에서 내가 바꾼 mp3 (원본은 건드리지 않는다) */
+        fun statUser(ctx: Context, name: String): File =
+            File(File(ctx.filesDir, "stat_voices_user").apply { mkdirs() }, name)
 
         /** 이보다 작은 mp3는 깨진 파일로 본다 (PC판에서 0바이트 파일로 생긴 문제 방지) */
         private const val MIN_AUDIO_BYTES = 800L

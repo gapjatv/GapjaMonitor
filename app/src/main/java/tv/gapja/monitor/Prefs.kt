@@ -4,6 +4,7 @@ import android.content.Context
 import tv.gapja.monitor.core.GameMode
 import tv.gapja.monitor.core.BossCatalog
 import tv.gapja.monitor.core.Predictor
+import tv.gapja.monitor.core.StatTiers
 
 /**
  * 설정값 저장소 (SharedPreferences).
@@ -349,6 +350,71 @@ object Prefs {
     fun setRemainRect(ctx: Context, xPx: Int, yPx: Int, wDp: Int, hDp: Int) =
         sp(ctx).edit().putInt(rk("x"), xPx).putInt(rk("y"), yPx)
             .putInt(rk("w"), wDp).putInt(rk("h"), hDp).apply()
+
+    // ── 능력치 알림 (v5.3) — 방깍 · 공증 · 공속 · 마법회복 ──
+
+    /** 능력치 줄을 읽고 알릴지 (전체 스위치) */
+    fun statEnabled(ctx: Context): Boolean = sp(ctx).getBoolean("stat_on", true)
+    fun setStatEnabled(ctx: Context, on: Boolean) = sp(ctx).edit().putBoolean("stat_on", on).apply()
+
+    /** 게임 위에 능력치 창(아이콘 + 숫자)을 보일지 */
+    fun statShow(ctx: Context): Boolean = sp(ctx).getBoolean("stat_show", true)
+    fun setStatShow(ctx: Context, on: Boolean) = sp(ctx).edit().putBoolean("stat_show", on).apply()
+
+    /** 이 능력치의 구간 소리를 쓸지 (사용 / 미사용) */
+    fun statVoiceOn(ctx: Context, st: StatTiers.Stat): Boolean = sp(ctx).getBoolean("stat_voice_${st.key}", true)
+    fun setStatVoiceOn(ctx: Context, st: StatTiers.Stat, on: Boolean) =
+        sp(ctx).edit().putBoolean("stat_voice_${st.key}", on).apply()
+
+    /** 이 능력치의 구간 목록 (안 바꿨으면 기본 구간 = 넣어 준 mp3 구간) */
+    fun statTiers(ctx: Context, st: StatTiers.Stat): List<Int> {
+        val s = sp(ctx).getString("stat_tiers_${st.key}", null) ?: return st.defaults
+        val l = StatTiers.parseList(s)
+        return if (l.isEmpty()) st.defaults else l
+    }
+    fun setStatTiers(ctx: Context, st: StatTiers.Stat, tiers: Collection<Int>) =
+        sp(ctx).edit().putString("stat_tiers_${st.key}", StatTiers.joinList(tiers)).apply()
+
+    /** 체크를 푼(읽지 않을) 구간들 */
+    fun statTiersOff(ctx: Context, st: StatTiers.Stat): Set<Int> =
+        StatTiers.parseList(sp(ctx).getString("stat_off_${st.key}", "")).toSet()
+    fun statTierOn(ctx: Context, st: StatTiers.Stat, tier: Int): Boolean = tier !in statTiersOff(ctx, st)
+    fun setStatTierOn(ctx: Context, st: StatTiers.Stat, tier: Int, on: Boolean) {
+        val off = statTiersOff(ctx, st).toMutableSet()
+        if (on) off.remove(tier) else off.add(tier)
+        sp(ctx).edit().putString("stat_off_${st.key}", StatTiers.joinList(off)).apply()
+    }
+    fun setStatTiersOff(ctx: Context, st: StatTiers.Stat, off: Collection<Int>) =
+        sp(ctx).edit().putString("stat_off_${st.key}", StatTiers.joinList(off)).apply()
+
+    /** 구간·체크를 처음 상태로 */
+    fun resetStatTiers(ctx: Context, st: StatTiers.Stat) =
+        sp(ctx).edit().remove("stat_tiers_${st.key}").remove("stat_off_${st.key}").apply()
+
+    /** 내려갈 때도 그 구간을 읽을지 (기본: 올라갈 때만) */
+    fun statDownAlso(ctx: Context): Boolean = sp(ctx).getBoolean("stat_down", false)
+    fun setStatDownAlso(ctx: Context, on: Boolean) = sp(ctx).edit().putBoolean("stat_down", on).apply()
+
+    /** 공증 터짐 알림 (공증이 한 번에 많이 떨어지면 = 마마 캐릭터가 죽음) */
+    fun statCrashOn(ctx: Context): Boolean = sp(ctx).getBoolean("stat_crash_on", true)
+    fun setStatCrashOn(ctx: Context, on: Boolean) = sp(ctx).edit().putBoolean("stat_crash_on", on).apply()
+
+    /** 공증 터짐 기준 — 한 번에 이만큼(%) 이상 떨어지면 */
+    fun statCrashDrop(ctx: Context): Int =
+        sp(ctx).getInt("stat_crash_drop", StatTiers.CRASH_DEFAULT).coerceIn(10, 100000)
+    fun setStatCrashDrop(ctx: Context, v: Int) =
+        sp(ctx).edit().putInt("stat_crash_drop", v.coerceIn(10, 100000)).apply()
+
+    /** 능력치 창 위치·크기 (x, y px · 가로, 세로 dp) — 없으면 null */
+    fun statRect(ctx: Context): IntArray? {
+        val s = sp(ctx)
+        if (!s.contains("stat_rect_w")) return null
+        return intArrayOf(s.getInt("stat_rect_x", 0), s.getInt("stat_rect_y", 0),
+            s.getInt("stat_rect_w", 0), s.getInt("stat_rect_h", 0))
+    }
+    fun setStatRect(ctx: Context, xPx: Int, yPx: Int, wDp: Int, hDp: Int) =
+        sp(ctx).edit().putInt("stat_rect_x", xPx).putInt("stat_rect_y", yPx)
+            .putInt("stat_rect_w", wDp).putInt("stat_rect_h", hDp).apply()
 
     // ── 보스설정 버튼 ──
 

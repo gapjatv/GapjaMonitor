@@ -12,6 +12,8 @@ import kotlin.math.max
  *   assets/display/   → display/    게임 위에 띄울 보스 사진 (PC 'ui_images')
  *   assets/voices/    → voices/     보스 음성·80R 멘트·경보 멘트 MP3 (PC 'voices')
  *   assets/alarms/    → alarms/     위험 경보음 MP3 (PC 'sounds/{보스}.mp3')
+ *   assets/stat_voices/ → stat_voices/ 능력치 알림 구간 MP3 (공증500.mp3 …, 공증_터짐.mp3) — v5.3
+ *   (assets/stat/ 의 능력치 아이콘·숫자 모양은 풀지 않고 앱이 바로 읽는다)
  *
  * 인식용 사진에는 로비 화면 3종(태초로비·침공로비·공통로비)과 배속 표시(1배속상태·2배속상태)도 들어 있다.
  *
@@ -33,10 +35,11 @@ object AssetInstaller {
      *   5: 뮤뮤 기본 사진 17장 (templates_mumu — 보스 14장 + 태초로비·침공로비(마계 포탈)·공통로비, 2026-11-21 21:43)
      *   6: 핸드폰 양술사 사진을 캐릭터 중심으로 좁게 다시 자름 (앱 화면 오인식 방지, 2026-11-22)
      *   7: 80라운드 안내 mp3 7개 추가 (voices — 예상보스 앞·뒤 문구, 가장 높습니다, 목록_윔, 태초 80R 나하투·반파이어·블랑카, 2026-11-30)
+     *   8: 능력치 알림 mp3 71개 (stat_voices — 방깍·공증·공속·마법회복 구간 + 공증_터짐, 2026-12-09)
      */
-    private const val VERSION = 7
+    private const val VERSION = 8
 
-    private val FOLDERS = listOf("templates", "display", "voices", "alarms")
+    private val FOLDERS = listOf("templates", "display", "voices", "alarms", "stat_voices")
 
     /** 이 기기용 인식 사진 폴더 이름 (뮤뮤·에뮬레이터는 x86) */
     fun deviceTemplateFolder(): String {
