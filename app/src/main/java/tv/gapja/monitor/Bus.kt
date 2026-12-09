@@ -83,7 +83,7 @@ object Bus {
     /** 공증 터짐을 알린 시각 (능력치 창의 공증 숫자를 잠깐 빨갛게) */
     @Volatile var statCrashAt: Long = 0L
 
-    fun setStats(m: Map<String, Int>) { main.post { stats = m; fireChange() } }
+    fun updateStats(m: Map<String, Int>) { main.post { stats = m; fireChange() } }
 
     fun clearStats() { main.post { if (stats.isNotEmpty()) { stats = emptyMap(); fireChange() } } }
 

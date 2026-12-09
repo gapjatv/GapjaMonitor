@@ -1512,7 +1512,7 @@ class CaptureService : Service() {
             if (changed) {
                 val m = HashMap<String, Int>()
                 for ((k, t) in statTrackers) t.value?.let { m[k] = it }
-                Bus.setStats(m)
+                Bus.updateStats(m)
             }
         } catch (e: Throwable) {
             Log.w(TAG, "능력치 읽기 실패", e)
