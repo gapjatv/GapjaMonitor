@@ -19,13 +19,17 @@ import kotlin.math.roundToInt
 /**
  * 능력치 줄 읽기 (v5.3) — 방깍 · 공증 · 공속 · 마법회복.
  *
- * 게임 화면 아래쪽(세로 55%~92%) 띠를 '색 그대로, 줄이지 않고' 잘라 와서:
+ * 게임 화면 아래쪽(세로 40%~97%) 띠를 '색 그대로, 줄이지 않고' 잘라 와서:
  *   ① 흰색 아이콘 모양(assets/stat/{key}_mask.png) 을 찾는다 — 먼저 반으로 줄여 대충 찾고, 원래 크기로 다시 맞춰 본다.
  *      순서·자리가 바뀌어도, 능력치가 없어서 아이콘이 없어도 괜찮다 (없으면 '못 찾음').
  *   ② 찾은 아이콘 바로 아래 칸에서 흰색·빨간색 글자만 남기고 글자를 하나씩 떼어
  *      0~9 · % 모양(assets/stat/d{0..9,pct}.png, 14×20) 과 비교해서 "1279%" 같은 글자로 만든다.
  *
  * 기준 크기는 뮤뮤 1080×1920 (게임 화면 가로 1080). 다른 크기면 scale = 게임 화면 가로 / 1080 으로 맞춘다.
+ * v5.4: 핸드폰·태블릿은 화면 비율에 따라 능력치 줄의 높이와 아이콘 크기가 조금씩 다를 수 있어서
+ *   • 띠를 넓게(세로 40~97%) 잡고 그 안 어디에 있든 찾는다 (자리를 고정하지 않음)
+ *   • 아이콘 크기도 여러 배율(1.0 · 0.85 · 1.15 · 0.72 · 1.3)을 1초에 하나씩 돌아가며 맞춰 보고,
+ *     아이콘 2개 이상이 맞는 배율을 찾으면 그 배율로 고정한다. 30초 동안 하나도 못 찾으면 다시 찾는다.
  * 숫자가 작아서(1080 기준 높이 약 18px) 화면을 줄이면 못 읽는다 — 그래서 이 띠만 원래 크기로 따로 자른다.
  * 녹화 영상 3개(226장)로 시험: 안정된 칸 777개 중 아이콘 모두 찾음, 숫자 773개 정답 · 3개 거름 · 1개는 모양 검사에서 버림.
  *
@@ -37,6 +41,19 @@ class StatReader private constructor(
     /** 글자 모양 (14×20, 0~1 실수) */
     private val glyphs: List<Pair<Char, Mat>>
 ) {
+
+    // ── 배율 자동 맞춤 (v5.4) ──
+    /** 고정한 배율 (null = 아직 찾는 중) */
+    var lockedFactor: Double? = null
+        private set
+    private var rr = 0
+    private var missCount = 0
+    /** 마지막으로 찾은 능력치 줄의 높이 (띠 안 y, 원래 크기) — 기록용 */
+    var lastRowY: Int = -1
+        private set
+
+    /** 다른 화면으로 바뀌었을 때 (회전 등) 처음부터 다시 찾는다 */
+    fun resetSearch() { lockedFactor = null; rr = 0; missCount = 0 }
 
     // 크기별로 줄인 아이콘 모양 (scale 이 같으면 다시 만들지 않는다)
     private var cacheScale = -1.0
@@ -76,7 +93,9 @@ class StatReader private constructor(
     fun read(rgb: Mat, scale: Double): Map<String, String?> {
         val out = HashMap<String, String?>()
         if (rgb.empty() || scale <= 0.1) return out
-        prepare(scale)
+        val factor = lockedFactor ?: FACTORS[rr % FACTORS.size]
+        val sc = scale * factor
+        prepare(sc)
         val hsv = Mat(); val white = Mat(); val white2 = Mat(); val red = Mat(); val fill = Mat(); val small = Mat()
         try {
             Imgproc.cvtColor(rgb, hsv, Imgproc.COLOR_RGB2HSV)
@@ -88,8 +107,35 @@ class StatReader private constructor(
             Core.bitwise_or(white2, red, fill)
             Imgproc.resize(white, small, Size(), COARSE, COARSE, Imgproc.INTER_AREA)
 
-            val icons = findIcons(white, small, scale)
-            for (ic in icons) out[ic.key] = readNumber(fill, ic, scale)
+            var icons = findIcons(white, small, sc)
+            var useScale = sc
+            if (lockedFactor == null && icons.isNotEmpty()) {
+                // 아직 배율을 못 정했으면: 이 배율과 둘레(±5·10%)를 맞춰 보고, 아이콘 2개 이상이 가장 잘 맞는 배율로 고정한다
+                var bestF = factor; var bestN = icons.size; var bestS = icons.map { it.score }.average()
+                for (k in FINE) {
+                    val f2 = factor * k
+                    prepare(scale * f2)
+                    val ic2 = findIcons(white, small, scale * f2)
+                    if (ic2.isEmpty()) continue
+                    val s2 = ic2.map { it.score }.average()
+                    if (ic2.size > bestN || (ic2.size == bestN && s2 > bestS + 0.005)) { bestF = f2; bestN = ic2.size; bestS = s2 }
+                }
+                if (bestF != factor) {
+                    useScale = scale * bestF
+                    prepare(useScale)
+                    icons = findIcons(white, small, useScale)
+                }
+                if (icons.size >= 2) lockedFactor = bestF else rr++   // 1개뿐이면 다음에 다른 배율도 맞춰 본다
+            }
+            if (icons.isNotEmpty()) {
+                missCount = 0
+                lastRowY = icons.map { it.y }.sorted()[icons.size / 2]
+            } else if (lockedFactor == null) {
+                rr++                      // 이 배율로는 못 찾음 → 다음 배율
+            } else if (++missCount >= UNLOCK_AFTER) {
+                lockedFactor = null; rr = 0; missCount = 0   // 오래 못 찾으면 다시 찾기
+            }
+            for (ic in icons) out[ic.key] = readNumber(fill, ic, useScale)
         } catch (_: Throwable) {
             // 읽다가 문제가 생기면 이번 장은 건너뛴다 (이전 값 유지)
         } finally {
@@ -153,8 +199,9 @@ class StatReader private constructor(
         val cx = ic.x + ic.w / 2.0
         val bx0 = (cx - 40 * scale).roundToInt().coerceIn(0, fill.cols())
         val bx1 = (cx + 40 * scale).roundToInt().coerceIn(0, fill.cols())
-        val by0 = (ic.y + 35 * scale).roundToInt().coerceIn(0, fill.rows())
-        val by1 = (by0 + 28 * scale).roundToInt().coerceIn(0, fill.rows())
+        // 숫자 칸 — 아이콘 아래 (배율이 조금 어긋나도 글자가 잘리지 않게 위아래로 넉넉히)
+        val by0 = (ic.y + 31 * scale).roundToInt().coerceIn(0, fill.rows())
+        val by1 = (by0 + 36 * scale).roundToInt().coerceIn(0, fill.rows())
         if (bx1 - bx0 < 8 || by1 - by0 < 8) return null
         val box = fill.submat(Rect(bx0, by0, bx1 - bx0, by1 - by0)).clone()
         try {
@@ -260,8 +307,14 @@ class StatReader private constructor(
         /** 기준 게임 화면 가로 (뮤뮤 1080×1920) */
         const val REF_W = 1080.0
         /** 능력치 줄을 찾는 띠 (게임 화면 세로 비율) */
-        const val BAND_TOP = 0.55
-        const val BAND_BOTTOM = 0.92
+        const val BAND_TOP = 0.40
+        const val BAND_BOTTOM = 0.97
+        /** 돌아가며 맞춰 볼 아이콘 배율 (게임 화면 가로 기준 크기에 곱함) — v5.4 */
+        private val FACTORS = doubleArrayOf(1.0, 0.85, 1.15, 0.72, 1.3)
+        /** 고정할 때 둘레를 더 맞춰 보는 비율 */
+        private val FINE = doubleArrayOf(0.90, 0.95, 1.05, 1.10)
+        /** 고정한 배율로 이만큼 연달아 못 찾으면 다시 찾는다 (1초에 한 번 읽으니 약 30초) */
+        private const val UNLOCK_AFTER = 30
         /** 대충 찾을 때 줄이는 비율 */
         const val COARSE = 0.5
         /** 대충 찾기 기준 (영상: 진짜 0.87 이상) */

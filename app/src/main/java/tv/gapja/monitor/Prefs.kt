@@ -405,16 +405,41 @@ object Prefs {
     fun setStatCrashDrop(ctx: Context, v: Int) =
         sp(ctx).edit().putInt("stat_crash_drop", v.coerceIn(10, 100000)).apply()
 
-    /** 능력치 창 위치·크기 (x, y px · 가로, 세로 dp) — 없으면 null */
+    /**
+     * 능력치 창 위치·크기 (x, y px · 가로, 세로 dp) — 없으면 null (= 80R 예상보스 창 바로 아래, v5.4).
+     * v5.4: 기본 자리가 바뀌어서 v5.3 때 저장한 자리는 한 번 지운다.
+     */
     fun statRect(ctx: Context): IntArray? {
         val s = sp(ctx)
+        if (s.getInt("stat_rect_ver", 0) < 2) {
+            s.edit().remove("stat_rect_x").remove("stat_rect_y").remove("stat_rect_w").remove("stat_rect_h")
+                .putInt("stat_rect_ver", 2).apply()
+            return null
+        }
         if (!s.contains("stat_rect_w")) return null
         return intArrayOf(s.getInt("stat_rect_x", 0), s.getInt("stat_rect_y", 0),
             s.getInt("stat_rect_w", 0), s.getInt("stat_rect_h", 0))
     }
     fun setStatRect(ctx: Context, xPx: Int, yPx: Int, wDp: Int, hDp: Int) =
         sp(ctx).edit().putInt("stat_rect_x", xPx).putInt("stat_rect_y", yPx)
-            .putInt("stat_rect_w", wDp).putInt("stat_rect_h", hDp).apply()
+            .putInt("stat_rect_w", wDp).putInt("stat_rect_h", hDp).putInt("stat_rect_ver", 2).apply()
+
+    /** 80R 창 위치·크기 — 모드를 정해서 읽는다 (inv = 침공 80R 예상보스) (v5.4, 능력치 창 기본 자리용) */
+    fun remainRectFor(ctx: Context, inv: Boolean): IntArray? {
+        val s = sp(ctx)
+        val p = if (inv) "remain_" else "remain_n_"
+        if (!s.contains(p + "w")) return null
+        return intArrayOf(s.getInt(p + "x", 0), s.getInt(p + "y", 0), s.getInt(p + "w", 0), s.getInt(p + "h", 0))
+    }
+
+    /** [위치조절] 설정 창 위치·크기 (x, y px · 가로 dp, 세로 dp — 세로 0 = 내용만큼) — 없으면 null (v5.4) */
+    fun panelRect(ctx: Context): IntArray? {
+        val s = sp(ctx)
+        if (!s.contains("panel_w")) return null
+        return intArrayOf(s.getInt("panel_x", 0), s.getInt("panel_y", 0), s.getInt("panel_w", 0), s.getInt("panel_h", 0))
+    }
+    fun setPanelRect(ctx: Context, xPx: Int, yPx: Int, wDp: Int, hDp: Int) =
+        sp(ctx).edit().putInt("panel_x", xPx).putInt("panel_y", yPx).putInt("panel_w", wDp).putInt("panel_h", hDp).apply()
 
     // ── 보스설정 버튼 ──
 

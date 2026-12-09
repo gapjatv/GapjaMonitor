@@ -1257,23 +1257,121 @@ class OverlayService : Service() {
         }
         box.addView(done, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(36)).also { it.topMargin = dp(4) })
 
+        // ── v5.4: 설정 창을 끌어서 옮기고 크기를 바꾼다 ──
+        //   • 위쪽 '⠿ 설정창' 줄을 끌면 이동 · [－][＋] 로 바로 작게/크게 · 오른쪽 아래 ◢ 를 끌면 자유롭게 크기 조절
+        //   • 위치·크기는 기억한다 (처음에는 지금까지처럼 왼쪽 위/아래)
+        scroll.background = null
+        val frame = LinearLayout(uiCtx).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                cornerRadius = dp(16).toFloat()
+                setColor(Color.parseColor("#F0101A24"))
+                setStroke(dp(1), Color.parseColor("#661ABC9C"))
+            }
+        }
+        val header = LinearLayout(uiCtx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(10), dp(4), dp(6), dp(2))
+        }
+        val grabText = TextView(uiCtx).apply {
+            text = "⠿ 설정창 (여기를 끌어서 이동)"
+            setTextColor(Color.parseColor("#FF8C9BA6")); textSize = 11f
+        }
+        header.addView(grabText, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        fun sizeBtn(t: String, f: Float) = TextView(uiCtx).apply {
+            text = t; setTextColor(Color.WHITE); textSize = 15f
+            setTypeface(typeface, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            background = GradientDrawable().apply { cornerRadius = dp(8).toFloat(); setColor(Color.parseColor("#FF2C3E50")) }
+            setOnClickListener { resizePanelBy(f) }
+        }
+        header.addView(sizeBtn("－", 0.85f), LinearLayout.LayoutParams(dp(34), dp(28)).also { it.marginEnd = dp(4) })
+        header.addView(sizeBtn("＋", 1.18f), LinearLayout.LayoutParams(dp(34), dp(28)))
+        frame.addView(header, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        frame.addView(scroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        val grip = TextView(uiCtx).apply {
+            text = "◢"; setTextColor(Color.parseColor("#FF1ABC9C")); textSize = 16f
+            gravity = Gravity.END or Gravity.BOTTOM
+            setPadding(dp(10), 0, dp(6), dp(2))
+        }
+        frame.addView(grip, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(20)))
+        panelScroll = scroll
+
         val (sw, sh) = screenSize()
-        // 폰에서는 세로 사진 줄이 오른쪽에 붙어 있으니, 설정 창은 왼쪽에 두고 오른쪽을 40dp 비운다
+        val saved = Prefs.panelRect(this)
+        // 폰에서는 세로 사진 줄이 오른쪽에 붙어 있으니, 설정 창은 왼쪽에 두고 오른쪽을 40dp 비운다 (처음 자리)
+        val defW = min(sw - dp(8) - dp(40), dp(310))
+        val pw = if (saved != null) dp(saved[2]).coerceIn(dp(PANEL_MIN_W), sw) else defW
+        val ph = if (saved != null && saved[3] > 0) dp(saved[3]).coerceIn(dp(PANEL_MIN_H), sh) else 0
+        // 보스 사진 줄이 화면 아래쪽에 있으면 설정 창은 위에, 위쪽에 있으면 아래에 (처음 자리)
+        val stripMid = (stripLp?.y ?: 0) + (strip?.height ?: 0) / 2
+        val wantBottom = saved == null && stripMid <= sh / 2
         panelLp = WindowManager.LayoutParams(
-            min(sw - dp(8) - dp(40), dp(310)),
-            WindowManager.LayoutParams.WRAP_CONTENT,
+            pw,
+            if (ph > 0) ph else WindowManager.LayoutParams.WRAP_CONTENT,
             overlayType(),
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT
         ).apply {
-            // 보스 사진 줄이 화면 아래쪽에 있으면 설정 창은 위에, 위쪽에 있으면 아래에 띄운다
-            val stripMid = (stripLp?.y ?: 0) + (strip?.height ?: 0) / 2
-            gravity = (if (stripMid > sh / 2) Gravity.TOP else Gravity.BOTTOM) or Gravity.START
-            x = dp(8)
-            y = dp(16)
+            gravity = Gravity.TOP or Gravity.START
+            x = if (saved != null) saved[0].coerceIn(-pw / 2, max(0, sw - pw / 2)) else dp(8)
+            y = if (saved != null) saved[1].coerceIn(0, max(0, sh - dp(60))) else dp(16)
         }
-        panel = scroll
-        try { wm?.addView(scroll, panelLp) } catch (_: Exception) { panel = null }
+        applyPanelScrollMode()
+        panel = frame
+        try { wm?.addView(frame, panelLp) } catch (_: Exception) { panel = null }
+        if (wantBottom) frame.post {
+            val lp = panelLp ?: return@post
+            if (panel !== frame) return@post
+            lp.y = max(0, sh - frame.height - dp(16))
+            try { wm?.updateViewLayout(frame, lp) } catch (_: Exception) {}
+        }
+
+        // 위쪽 줄을 끌어서 옮긴다
+        var sx = 0f; var sy = 0f; var ox = 0; var oy = 0
+        @SuppressLint("ClickableViewAccessibility")
+        val mover = View.OnTouchListener { _, ev ->
+            val lp = panelLp ?: return@OnTouchListener false
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> { sx = ev.rawX; sy = ev.rawY; ox = lp.x; oy = lp.y; true }
+                MotionEvent.ACTION_MOVE -> {
+                    val (scw, sch) = screenSize()
+                    lp.x = (ox + (ev.rawX - sx)).roundToInt().coerceIn(-lp.width / 2, max(0, scw - dp(60)))
+                    lp.y = (oy + (ev.rawY - sy)).roundToInt().coerceIn(0, max(0, sch - dp(40)))
+                    try { wm?.updateViewLayout(frame, lp) } catch (_: Exception) {}
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { savePanelRect(); true }
+                else -> false
+            }
+        }
+        header.setOnTouchListener(mover)
+        grabText.setOnTouchListener(mover)
+
+        // 오른쪽 아래 ◢ 를 끌어서 크기를 바꾼다
+        var gw0 = 0; var gh0 = 0
+        grip.setOnTouchListener { _, ev ->
+            val lp = panelLp ?: return@setOnTouchListener false
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    sx = ev.rawX; sy = ev.rawY
+                    gw0 = if (lp.width > 0) lp.width else frame.width
+                    gh0 = if (lp.height > 0) lp.height else frame.height
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val (scw, sch) = screenSize()
+                    lp.width = (gw0 + (ev.rawX - sx)).roundToInt().coerceIn(dp(PANEL_MIN_W), scw)
+                    lp.height = (gh0 + (ev.rawY - sy)).roundToInt().coerceIn(dp(PANEL_MIN_H), sch)
+                    applyPanelScrollMode()
+                    try { wm?.updateViewLayout(frame, lp) } catch (_: Exception) {}
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { savePanelRect(); true }
+                else -> false
+            }
+        }
         restack()
     }
 
@@ -1396,9 +1494,64 @@ class OverlayService : Service() {
     }
 
     private fun hidePanel() {
+        panelAnim?.cancel(); panelAnim = null
         val p = panel ?: return
         try { wm?.removeView(p) } catch (_: Exception) {}
         panel = null
+        panelScroll = null
+    }
+
+    // ── 설정 창 크기 (v5.4) ──
+    private var panelScroll: ScrollView? = null
+    private var panelAnim: android.animation.ValueAnimator? = null
+
+    /** 세로 크기를 정했으면 안쪽 내용은 위아래로 밀어서 본다 (내용만큼이면 그냥 다 보인다) */
+    private fun applyPanelScrollMode() {
+        val sc = panelScroll ?: return
+        val lp = panelLp ?: return
+        val want = if (lp.height > 0) LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
+                   else LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        val cur = sc.layoutParams as? LinearLayout.LayoutParams
+        if (cur == null || cur.height != want.height || cur.weight != want.weight) sc.layoutParams = want
+    }
+
+    /** [－] [＋] — 설정 창을 바로 작게/크게 (가로·세로 함께, 부드럽게) */
+    private fun resizePanelBy(f: Float) {
+        val v = panel ?: return
+        val lp = panelLp ?: return
+        val (sw, sh) = screenSize()
+        val w0 = if (lp.width > 0) lp.width else v.width
+        val h0 = if (lp.height > 0) lp.height else v.height
+        if (w0 <= 0 || h0 <= 0) return
+        val w1 = (w0 * f).roundToInt().coerceIn(dp(PANEL_MIN_W), sw)
+        val h1 = (h0 * f).roundToInt().coerceIn(dp(PANEL_MIN_H), max(dp(PANEL_MIN_H), sh - dp(16)))
+        panelAnim?.cancel()
+        lp.height = h0
+        applyPanelScrollMode()
+        panelAnim = android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 180
+            addUpdateListener { a ->
+                val t = a.animatedValue as Float
+                val l = panelLp ?: return@addUpdateListener
+                if (panel !== v) return@addUpdateListener
+                l.width = (w0 + (w1 - w0) * t).roundToInt()
+                l.height = (h0 + (h1 - h0) * t).roundToInt()
+                try { wm?.updateViewLayout(v, l) } catch (_: Exception) {}
+            }
+            addListener(object : android.animation.AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: android.animation.Animator) { savePanelRect() }
+            })
+            start()
+        }
+    }
+
+    private fun savePanelRect() {
+        val lp = panelLp ?: return
+        val v = panel ?: return
+        val dens = resources.displayMetrics.density
+        val w = if (lp.width > 0) lp.width else v.width
+        Prefs.setPanelRect(this, lp.x, lp.y, (w / dens).roundToInt(),
+            if (lp.height > 0) (lp.height / dens).roundToInt() else 0)
     }
 
     // ── 캡처 ─────────────────────────────────────────────────────
@@ -1897,11 +2050,19 @@ class OverlayService : Service() {
         if (saved != null) {
             x = saved[0]; y = saved[1]; w = dp(saved[2]); h = dp(saved[3])
         } else {
-            // 처음: 가로 한 줄 (한 칸 46dp) — 게임 능력치 줄 조금 위, 가운데
+            // 처음(또는 한 번도 안 옮김): 침공 80R 예상보스 창 바로 아래, 가운데 맞춤 — 가로 한 줄 (한 칸 46dp) (v5.4)
             w = dp(4 * 46 + 3 * 4 + 20); h = dp((46 * StatView.CELL_H).toInt() + 20 + 25)
-            val area = Bus.gameArea
-            val cx = if (area != null) ((area[0] + area[1]) / 2f * sw).toInt() else sw / 2
-            x = max(0, cx - w / 2); y = (sh * 0.60f).toInt()
+            val r = Prefs.remainRectFor(this, true)
+            val rw: Int; val rh: Int; val rx: Int; val ry: Int
+            if (r != null) {
+                rx = r[0]; ry = r[1]; rw = dp(r[2]); rh = dp(r[3])
+            } else {
+                // 80R 예상보스 창의 처음 자리와 같은 계산 (buildRemain)
+                rw = dp(2 * 68 + 3 + 20); rh = dp(2 * 68 + 3 + 20 + 25)
+                rx = max(0, (sw - rw) / 2); ry = (sh * 0.18f).toInt()
+            }
+            x = (rx + rw / 2 - w / 2).coerceIn(0, max(0, sw - w))
+            y = (ry + rh - dp(6)).coerceIn(0, max(0, sh - h))
         }
         val minW = dp(56); val minH = dp(56)
         val cw = w.coerceIn(minW, sw); val ch = h.coerceIn(minH, sh)
@@ -2087,6 +2248,10 @@ class OverlayService : Service() {
 
         /** 위치조절 완료 후 예시 사진이 사라지는 데 걸리는 시간 */
         private const val PREVIEW_FADE_MS = 2000L
+
+        /** 설정 창 가장 작은 크기 (dp, v5.4) */
+        private const val PANEL_MIN_W = 200
+        private const val PANEL_MIN_H = 140
 
         /** 공증 터짐 때 능력치 창의 공증 숫자를 빨갛게 보이는 시간 (v5.3) */
         private const val STAT_CRASH_RED_MS = 2500L

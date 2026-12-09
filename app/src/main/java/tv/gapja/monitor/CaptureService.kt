@@ -128,6 +128,12 @@ class CaptureService : Service() {
     private var statBand: Mat? = null
     private var statBandScale = 1.0
     private var statWarned = false
+    /** 띠를 자른 화면 정보 (능력치 줄 위치 기록용) · 화면 크기가 바뀌면 다시 찾는다 (v5.4) */
+    private var statBandY0 = 0
+    private var statFrameH = 0
+    private var statFrameKey = 0L
+    /** 지금 고정된 배율을 로그로 알렸는지 */
+    private var statLockLogged: Double? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -1463,6 +1469,9 @@ class CaptureService : Service() {
             val y1 = (h * StatReader.BAND_BOTTOM).toInt()
             statBand = StatReader.bandFromRgba(buffer, w, h, rowStride, gx0, gx1, y0, y1)
             statBandScale = gw / StatReader.REF_W
+            statBandY0 = y0; statFrameH = h
+            val key = w.toLong() * 100000L + h + gx0.toLong() * 10_000_000_000L
+            if (key != statFrameKey) { statFrameKey = key; statReader?.resetSearch(); statLockLogged = null }
         } catch (e: Throwable) {
             statBand = null
             Log.w(TAG, "능력치 띠 자르기 실패", e)
@@ -1486,6 +1495,15 @@ class CaptureService : Service() {
                 statReader = reader
             }
             val texts = reader.read(band, statBandScale)
+            // v5.4: 능력치 줄을 찾아 크기를 고정했으면 한 번 알린다 (핸드폰·태블릿에서 어디서 찾았는지 확인용)
+            val lf = reader.lockedFactor
+            if (lf != statLockLogged) {
+                statLockLogged = lf
+                if (lf != null && statFrameH > 0) {
+                    val frac = (statBandY0 + reader.lastRowY) * 100 / statFrameH
+                    Bus.log("📊 [능력치] 능력치 줄을 찾았습니다 — 화면 세로 약 ${frac}% 자리, 아이콘 크기 ${(lf * 100).toInt()}% (자동)")
+                }
+            }
             var changed = false
             for (st in StatTiers.ALL) {
                 val v = StatTiers.parse(st, texts[st.key])
