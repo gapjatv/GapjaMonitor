@@ -20,6 +20,7 @@ import kotlin.math.min
  * 80R 예상보스 창처럼 창 모양에 따라 가로 한 줄 → 2×2 → 세로 한 줄로 부드럽게 다시 배치되고,
  * [위치조절] 중에는 파란 테두리와 점 8개로 옮기고 크기를 바꾼다 (OverlayService 가 창을 움직인다).
  * 아직 못 읽은 능력치는 흐린 아이콘에 "–". 공증 터짐 때는 공증 숫자가 잠깐 빨갛게 바뀐다.
+ * v5.5: 목표(기본 방깍 700 · 공증 1200 · 공속 120 · 마법회복 550) 이상이면 숫자가 금색.
  */
 class StatView(ctx: Context) : View(ctx) {
 
@@ -31,6 +32,7 @@ class StatView(ctx: Context) : View(ctx) {
     }
 
     private var values: Map<String, Int> = emptyMap()
+    private var goals: Map<String, Int> = emptyMap()
     private var editing = false
     private var crashUntil = 0L
 
@@ -71,8 +73,8 @@ class StatView(ctx: Context) : View(ctx) {
 
     private val editTop get() = dp(12f)
 
-    fun update(values: Map<String, Int>, editing: Boolean, crashUntil: Long) {
-        this.values = values; this.editing = editing; this.crashUntil = crashUntil
+    fun update(values: Map<String, Int>, editing: Boolean, crashUntil: Long, goals: Map<String, Int> = emptyMap()) {
+        this.values = values; this.editing = editing; this.crashUntil = crashUntil; this.goals = goals
         invalidate()
     }
 
@@ -171,9 +173,11 @@ class StatView(ctx: Context) : View(ctx) {
                 textStroke.textSize = ts
                 textStroke.strokeWidth = max(dp(1.5f), ts * 0.16f)
                 val crash = st == StatTiers.ATK && now < crashUntil
+                val gold = StatTiers.reachedGoal(v, goals[st.key] ?: 0)
                 textFill.color = when {
                     v == null -> Color.parseColor("#FF9AA5AE")
                     crash -> Color.parseColor("#FFFF4D4D")
+                    gold -> GOLD
                     else -> Color.WHITE
                 }
                 val ty = c.y + h - d * 0.13f
@@ -208,6 +212,9 @@ class StatView(ctx: Context) : View(ctx) {
     companion object {
         /** 칸 세로 / 가로 */
         const val CELL_H = 1.42f
+
+        /** 목표에 닿은 숫자 색 (v5.5) */
+        private val GOLD = Color.parseColor("#FFFFC72C")
 
         /** 위치조절 때 보여 줄 예시 숫자 */
         val SAMPLE: Map<String, Int> = mapOf("bang" to 172, "atk" to 360, "aspd" to 30, "mana" to 231)

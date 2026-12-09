@@ -28,6 +28,7 @@ import tv.gapja.monitor.core.StatTiers
  *     (예: 마법회복 250 이상 ~ 300 미만이면 "마법회복250")
  *   • 구간마다 ▶ 미리 듣기 · [변경] 내 mp3 로 바꾸기 · [원본] 되돌리기 · 구간 추가 / 삭제
  *   • 공증 터짐 — 공증이 한 번에 정해 둔 만큼(기본 250) 이상 떨어지면 알림 (마마 캐릭터가 죽은 것)
+ *   • 목표 (v5.5) — 이 숫자 이상이면 게임 위 능력치 창의 숫자가 금색 (기본 방깍 700 · 공증 1200 · 공속 120 · 마법회복 550)
  *
  * [변경] 으로 고른 mp3 는 stat_voices_user 에 따로 보관하고 원본은 건드리지 않는다.
  */
@@ -85,6 +86,8 @@ class StatActivity : AppCompatActivity() {
             "• 룰렛 등에 가려서 안 보이면 이전 값을 그대로 두고, 다시 보였을 때 바뀌었으면 그때 알립니다.\n" +
             "• 능력치가 아직 없으면 아이콘도 없습니다. 생기면 그때부터 읽어요. 아이콘 순서·자리가 바뀌어도 괜찮습니다.\n" +
             "• 떨어졌다가 다시 올라오면 그 구간을 또 알려 줍니다 (같은 구간이 5초 안에 반복될 때만 막음).\n" +
+            "• 🏅 목표 이상이 되면 게임 위 능력치 창의 숫자가 금색으로 바뀝니다 (기본: 방깍 700 · 공증 1200 · 공속 120 · 마법회복 550).\n" +
+            "• 80R 보스까지 인식되면 그때의 능력치를 판 기록과 함께 서버(구글 시트)에 남깁니다.\n" +
             "• 능력치 줄은 자리를 정해 두지 않고 화면 아래쪽(세로 40~97%) 어디에 있든 아이콘 모양으로 찾습니다.\n" +
             "  핸드폰·태블릿처럼 화면 비율이 달라 아이콘 크기가 달라도 여러 크기로 맞춰 보고 맞는 크기를 기억해요.\n" +
             "• 뮤뮤는 세로 화면에서 가장 잘 읽힙니다. 가로 모드 안의 작은 세로 게임은 숫자가 작아 잘 안 읽힐 수 있어요."
@@ -140,7 +143,9 @@ class StatActivity : AppCompatActivity() {
         val off = Prefs.statTiersOff(this, st)
         val onCount = tiers.count { it !in off }
         val head = TextView(this).apply {
+            val goal = Prefs.statGoal(this@StatActivity, st)
             text = "${if (opened) "▼" else "▶"}  ${st.label} (${st.fullName})  ·  구간 ${tiers.size}개 중 ${onCount}개 체크" +
+                    (if (goal > 0) "  · 🏅목표 $goal${if (st.pct) "%" else ""}" else "") +
                     if (Prefs.statVoiceOn(this@StatActivity, st)) "" else "  · 음성 꺼짐"
             setTextColor(Color.parseColor("#FFF1C40F")); textSize = 15f
             setTypeface(typeface, Typeface.BOLD)
@@ -152,6 +157,32 @@ class StatActivity : AppCompatActivity() {
             card.addView(check("${st.label} 음성 사용", Prefs.statVoiceOn(this, st)) {
                 Prefs.setStatVoiceOn(this, st, it); build()
             })
+            // v5.5: 목표 (이 숫자 이상이면 능력치 창 숫자가 금색)
+            val gRow = hrow()
+            gRow.addView(TextView(this).apply { text = "🏅 목표 "; setTextColor(Color.parseColor("#FFFFC72C")); textSize = 13f })
+            val gEt = EditText(this).apply {
+                inputType = InputType.TYPE_CLASS_NUMBER
+                setText(Prefs.statGoal(this@StatActivity, st).toString())
+                setTextColor(Color.WHITE); textSize = 14f; gravity = Gravity.CENTER
+                setSingleLine(true)
+            }
+            gRow.addView(gEt, LinearLayout.LayoutParams(dp(90), LinearLayout.LayoutParams.WRAP_CONTENT))
+            gRow.addView(TextView(this).apply {
+                text = "${if (st.pct) "%" else ""} 이상이면 금색  "; setTextColor(Color.WHITE); textSize = 12f
+            })
+            gRow.addView(btn("저장", "#B7950B") {
+                val v = gEt.text.toString().trim().toIntOrNull()
+                if (v == null || v < 0) { toast("숫자를 넣어 주세요 (0 = 금색 표시 안 함)"); return@btn }
+                Prefs.setStatGoal(this, st, v)
+                toast(if (v == 0) "${st.label} 금색 표시를 쓰지 않습니다" else "${st.label} ${v} 이상이면 금색으로 보입니다")
+                build()
+            })
+            gRow.addView(btn("기본", "#7F8C8D") {
+                Prefs.setStatGoal(this, st, st.goal)
+                toast("${st.label} 목표를 기본값 ${st.goal} 으로 되돌렸습니다")
+                build()
+            })
+            card.addView(gRow)
             val r = hrow()
             r.addView(btn("모두 체크", "#2C3E50") { Prefs.setStatTiersOff(this, st, emptyList()); build() }, weight())
             r.addView(btn("모두 해제", "#2C3E50") { Prefs.setStatTiersOff(this, st, tiers); build() }, weight())

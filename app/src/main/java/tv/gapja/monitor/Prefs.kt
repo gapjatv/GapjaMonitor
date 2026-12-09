@@ -405,6 +405,11 @@ object Prefs {
     fun setStatCrashDrop(ctx: Context, v: Int) =
         sp(ctx).edit().putInt("stat_crash_drop", v.coerceIn(10, 100000)).apply()
 
+    /** 목표 — 이 숫자 이상이면 게임 위 능력치 창의 숫자가 금색 (기본 방깍 700 · 공증 1200 · 공속 120 · 마법회복 550, 0 = 안 씀) (v5.5) */
+    fun statGoal(ctx: Context, st: StatTiers.Stat): Int = sp(ctx).getInt("stat_goal_${st.key}", st.goal).coerceIn(0, 100000)
+    fun setStatGoal(ctx: Context, st: StatTiers.Stat, v: Int) =
+        sp(ctx).edit().putInt("stat_goal_${st.key}", v.coerceIn(0, 100000)).apply()
+
     /**
      * 능력치 창 위치·크기 (x, y px · 가로, 세로 dp) — 없으면 null (= 80R 예상보스 창 바로 아래, v5.4).
      * v5.4: 기본 자리가 바뀌어서 v5.3 때 저장한 자리는 한 번 지운다.

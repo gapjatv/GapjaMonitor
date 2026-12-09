@@ -134,6 +134,8 @@ class CaptureService : Service() {
     private var statFrameKey = 0L
     /** 지금 고정된 배율을 로그로 알렸는지 */
     private var statLockLogged: Double? = null
+    /** 80R 보스가 인식된 순간의 능력치 (판이 끝날 때 판 기록과 함께 서버로) — v5.5 */
+    private var stat80: Map<String, Int>? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -1229,6 +1231,7 @@ class CaptureService : Service() {
             checkSequenceMatch()
             checkRemainingFour()
             checkNormal80R()
+            check80Arrival()
         }
         return true
     }
@@ -1539,6 +1542,16 @@ class CaptureService : Service() {
         }
     }
 
+    /** 침공 80R 보스(메인 8번째)가 인식되면 그때의 능력치를 기억해 둔다 (판당 1회, v5.5) */
+    private fun check80Arrival() {
+        if (stat80 != null || !Prefs.statEnabled(this)) return
+        if (session.mode != GameMode.INVASION || session.mainCount() < 8) return
+        val m = HashMap<String, Int>()
+        for ((k, t) in statTrackers) t.value?.let { m[k] = it }
+        stat80 = m
+        Bus.log("🏁 [80R 도착] " + StatTiers.arrivalText(m) + "  — 판이 끝나면 판 기록과 함께 남깁니다")
+    }
+
     /** 판이 끝났을 때 · 로비 — 능력치를 처음부터 다시 */
     private fun resetStats() {
         for (t in statTrackers.values) t.reset()
@@ -1562,11 +1575,14 @@ class CaptureService : Service() {
                 Bus.log("🗂 [시퀀스 기록] 이번 판 순서를 저장했습니다. " +
                         "(메인 ${r.main.size}마리 / 특수 ${r.special.size}마리, " +
                         "누적 ${seq.games.size}판)")
-                Pool.enqueueGame(this, r)   // v5.2: 이 판 기록을 서버 시트에 남긴다 (앱 종류 dev 로 표시, 합산 통계에는 안 넣음)
+                // v5.2: 이 판 기록을 서버 시트에 남긴다 (앱 종류 dev 로 표시, 합산 통계에는 안 넣음)
+                // v5.5: 80R 보스까지 인식된 판이면 그때의 능력치도 함께
+                Pool.enqueueGame(this, r, if (r.main.size >= 8) stat80 else null)
             }
         }
         session.reset()
         resetStats()   // v5.3
+        stat80 = null  // v5.5
         StatsSync.syncAsync(this, force = true)   // v4.2: 한 판이 끝났으니 내 통계를 올리고 다른 기기 통계를 받는다
         streak.clear()
         lastShots.clear()

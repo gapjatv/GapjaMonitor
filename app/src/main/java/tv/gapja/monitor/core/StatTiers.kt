@@ -12,19 +12,23 @@ package tv.gapja.monitor.core
  */
 object StatTiers {
 
-    /** 능력치 하나 — key: 저장용 이름, label: 화면·소리 파일 이름 (공증500.mp3), pct: 숫자 뒤에 % 가 붙는지 */
-    data class Stat(val key: String, val label: String, val fullName: String, val pct: Boolean, val defaults: List<Int>)
+    /**
+     * 능력치 하나 — key: 저장용 이름, label: 화면·소리 파일 이름 (공증500.mp3), pct: 숫자 뒤에 % 가 붙는지,
+     * goal: 목표 (이 숫자 이상이면 게임 위 능력치 창에서 금색, v5.5 — 설정에서 바꿀 수 있다)
+     */
+    data class Stat(val key: String, val label: String, val fullName: String, val pct: Boolean,
+                    val defaults: List<Int>, val goal: Int)
 
     val BANG = Stat("bang", "방깍", "방어력 감소", false,
-        listOf(150, 250, 350, 450, 550, 650, 750, 850, 950, 1000, 1200))
+        listOf(150, 250, 350, 450, 550, 650, 750, 850, 950, 1000, 1200), goal = 700)
     val ATK = Stat("atk", "공증", "공격력", true,
         listOf(500, 600, 700, 800, 900, 1000, 1100, 1200, 1300, 1400, 1500, 1600, 1700, 1800, 1900,
-            2000, 2100, 2200, 2300, 2400, 2500))
+            2000, 2100, 2200, 2300, 2400, 2500), goal = 1200)
     val ASPD = Stat("aspd", "공속", "공격속도", true,
         listOf(30, 40, 50, 60, 70, 80, 90, 100, 110, 120, 130, 140, 150, 160, 170, 180, 190,
-            200, 210, 220, 230, 240, 250, 260, 270, 280, 290, 300))
+            200, 210, 220, 230, 240, 250, 260, 270, 280, 290, 300), goal = 120)
     val MANA = Stat("mana", "마법회복", "마법 회복", true,
-        listOf(250, 300, 350, 400, 500, 600, 700, 800, 900, 1000))
+        listOf(250, 300, 350, 400, 500, 600, 700, 800, 900, 1000), goal = 550)
 
     /** 화면 순서 (게임에서 보이는 순서와 같게) */
     val ALL = listOf(BANG, ATK, ASPD, MANA)
@@ -64,6 +68,20 @@ object StatTiers {
         if (digits.isEmpty() || digits.length > 5 || !digits.all { it in '0'..'9' }) return null
         return digits.toIntOrNull()
     }
+
+    /** 목표에 닿았는지 (goal 0 이하 = 목표 안 씀) */
+    fun reachedGoal(value: Int?, goal: Int): Boolean = value != null && goal > 0 && value >= goal
+
+    /** 80R 도착 능력치를 서버로 보낼 글자 — "bang:800,atk:1200,aspd:120,mana:550" (모르는 값은 뺌) */
+    fun s80Param(values: Map<String, Int>): String =
+        ALL.mapNotNull { st -> values[st.key]?.let { "${st.key}:$it" } }.joinToString(",")
+
+    /** 80R 도착 능력치 글자 — "방깍 800 · 공증 1200% · 공속 120% · 마법회복 550%" (모르는 값은 -) */
+    fun arrivalText(values: Map<String, Int>): String =
+        ALL.joinToString(" · ") { st ->
+            val v = values[st.key]
+            "${st.label} ${if (v == null) "-" else "$v${if (st.pct) "%" else ""}"}"
+        }
 
     /** "150,250,350" ↔ 숫자 목록 */
     fun parseList(s: String?): List<Int> =

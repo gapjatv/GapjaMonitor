@@ -2022,7 +2022,8 @@ class OverlayService : Service() {
         val v = statView ?: return
         val values = if (editing && Bus.stats.isEmpty()) StatView.SAMPLE else Bus.stats
         statShownEditing = editing
-        v.update(values, editing, Bus.statCrashAt + STAT_CRASH_RED_MS)
+        v.update(values, editing, Bus.statCrashAt + STAT_CRASH_RED_MS,
+            StatTiers.ALL.associate { it.key to Prefs.statGoal(this, it) })
         applyStatTouchMode()
         if (created) applyBossOpacity()
         if (created && editing) restack()
