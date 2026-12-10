@@ -503,9 +503,7 @@ class MainActivity : AppCompatActivity() {
             },
             btn("② 접근성", "#8E44AD") { showA11yGuide() }
         ))
-        col.addView(body("접근성 목록에서 '운빨보스알림' 이 회색이라 안 눌리면: 회색 운빨보스알림을 한 번 누르고 [확인] → " +
-                "휴대폰 설정 → 애플리케이션 → 운빨보스알림 → 오른쪽 위 ⋮ → '제한된 설정 허용' → 다시 접근성에서 켜기. " +
-                "(플레이스토어 밖에서 받은 앱이라 휴대폰이 한 번 막아 둔 것이고, 고장이 아닙니다)"))
+        col.addView(guideLink("접근성이 회색이라 안 눌리면 → 📖 해결 방법", "trouble"))
         col.addView(btn("🔋 접근성이 자꾸 꺼질 때 — 배터리 절전에서 빼기", "#2A3644") { openBatterySettings() })
 
         // ── 인식 방식: 화면 공유 / 접근성 ──
@@ -540,14 +538,13 @@ class MainActivity : AppCompatActivity() {
 
         // ── 사진 등록: 캡처함 · 저장된 보스 사진 (모드·배속 위) ──
         col.addView(h("사진 등록 (캡처함 · 저장된 보스 사진)"))
-        col.addView(body("[시작] → 게임 위 [보스설정 → 보스캡처] 로 보스·로비·배속 화면을 찍어 등록하세요. " +
-                "내가 등록한 사진은 기본 사진보다 먼저 쓰입니다."))
+        col.addView(body("게임 위 [보스설정 → 보스캡처] 로 등록합니다."))
         snapsBtn = btn("", "#16A085") { startActivity(Intent(this, SnapsActivity::class.java)) }
         col.addView(snapsBtn)
         col.addView(btn("🖼 저장된 보스 사진 · 로비 화면 보기", "#2980B9") {
             startActivity(Intent(this, GalleryActivity::class.java))
         })
-        col.addView(check("캡처하면 바로 자르기 화면 열기  (끄면 캡처함에 저장만 하고 게임에 머묾 · 게임 튕김 방지)",
+        col.addView(check("캡처하면 바로 자르기 화면 열기  (끄면 캡처함에 저장만)",
             Prefs.cropRightAway(this)) { Prefs.setCropRightAway(this, it) })
 
         // ── 모드 · 배속 (PC판처럼 버튼 하나씩) ──
@@ -559,9 +556,7 @@ class MainActivity : AppCompatActivity() {
             refresh()
         }
         col.addView(modeBtn)
-        col.addView(body("누르면 태초 ⇄ 침공. 감시 중 로비 화면이 보이면 자동으로 바뀝니다."))
-        col.addView(body("로비가 자동으로 인식되면 게임 화면 아래쪽에 '태초로비 입니다.' · '침공로비 입니다.' 안내가 잠깐 뜨고 보스 사진이 초기화됩니다. " +
-                "모드를 손으로 바꿀 때는 게임 위 [보스설정 → 태초/침공] 버튼을 쓰세요. (보스 사진은 그대로 두고 모드만 바뀝니다)"))
+        col.addView(body("로비 화면이 보이면 태초 ⇄ 침공이 자동으로 바뀝니다."))
         val speedBtn = btn("", "#16A085") {}
         fun syncSpeed() {
             val locked = Prefs.speedLock(this)
@@ -572,25 +567,24 @@ class MainActivity : AppCompatActivity() {
             Prefs.setSpeedLock(this, !Prefs.speedLock(this)); syncSpeed()
             Bus.log(if (Prefs.speedLock(this))
                 "🔒 [배속 고정] 태초는 2배속, 침공은 앞 ${PcDefaults.INVASION_EARLY_2X_PCT}% 만 2배속으로 계산합니다."
-                else "🔓 [배속 고정 해제] 화면의 1배속/2배속 표시를 읽어서 계산합니다.")
+                else "🔓 [배속 자동 인식] 게임의 ▶x2 버튼 색(초록 = 2배속, 회색 = 1배속)을 읽어서 계산합니다.")
         }
         syncSpeed()
         col.addView(speedBtn)
-        col.addView(body("기본은 2배속 고정 (태초는 항상 2배속, 침공은 앞 ${PcDefaults.INVASION_EARLY_2X_PCT}% 구간만 2배속). " +
-                "누르면 화면의 배속 표시를 읽는 자동 인식으로 바뀝니다."))
+        col.addView(body("누르면 고정 ⇄ 자동. 자동은 ▶x2 버튼 색을 읽습니다 (초록 = 2배속 · 회색 = 1배속)."))
 
         // ── 보스 사진 표시 ──
         col.addView(h("보스 사진 표시"))
         col.addView(check("보스 사진 전체 표시  (끄면 음성만)", Prefs.overlayShowAll(this)) {
             Prefs.setOverlayShowAll(this, it); Bus.settingsChanged()
         })
-        col.addView(check("침공 특수보스 사진 표시  (끄면 사진만 숨김, 인식·80R 안내는 그대로)", Prefs.showSpecial(this)) {
+        col.addView(check("침공 특수보스 사진 표시", Prefs.showSpecial(this)) {
             Prefs.setShowSpecial(this, it); Bus.settingsChanged()
         })
-        col.addView(check("자동 축소  (끄면 정한 크기 그대로 · 넘치면 다음 줄로 · 기본 끔)", Prefs.autoShrink(this)) {
+        col.addView(check("자동 축소", Prefs.autoShrink(this)) {
             Prefs.setAutoShrink(this, it); Bus.settingsChanged()
         })
-        col.addView(check("사진 터치 통과  (켜면 사진 위도 게임이 눌림 · 끄면 사진을 손가락으로 끌어 옮김 · 처음엔 켬)",
+        col.addView(check("사진 터치 통과  (켜면 사진 위도 게임이 눌림)",
             Prefs.stripPassThrough(this)) {
             Prefs.setStripPassThrough(this, it); Bus.settingsChanged()
         })
@@ -615,10 +609,7 @@ class MainActivity : AppCompatActivity() {
         col.addView(slider("사진 최대 크기", 20, 160, Prefs.overlayMaxDp(this), "dp") {
             Prefs.setOverlayMaxDp(this, it); Bus.settingsChanged()
         })
-        col.addView(body("위치·길이는 게임 화면 위의 [보스설정 → 위치조절] 로 바꿉니다. " +
-                "태초와 침공은 위치를 따로 저장합니다 (처음 한 번은 태초 → 침공 순서로 둘 다 맞추고, " +
-                "그 뒤에는 로비로 정해진 지금 모드만 조절). " +
-                "[보스캡처] 버튼은 지금 화면에서 보스 사진을 잘라 등록합니다."))
+        col.addView(body("자리 · 크기는 게임 위 [보스설정 → 위치조절]"))
         col.addView(btn("🔓 다른 앱 위에 표시 권한 허용", "#8E44AD") {
             if (OverlayService.canDraw(this)) toast("이미 허용되어 있습니다")
             else startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
@@ -628,9 +619,6 @@ class MainActivity : AppCompatActivity() {
         // ── 발열 줄이기 ──
         col.addView(h("발열 줄이기"))
         col.addView(check("발열 줄이기 (절전) — 켜 두는 것을 권장", Prefs.powerSave(this)) { Prefs.setPowerSave(this, it) })
-        col.addView(body("검사를 최소 0.3초 간격으로, 보스를 찾은 직후와 로비에서는 더 천천히 합니다. " +
-                "직접 등록한 사진은 크기 비교를 줄여 계산량을 3분의 1 정도로 낮춥니다. " +
-                "그래도 뜨거우면 고급 설정에서 '화면 축소' 를 40% 로 낮춰 보세요."))
 
         // ── 음성 ──
         col.addView(h("음성"))
@@ -651,17 +639,7 @@ class MainActivity : AppCompatActivity() {
         col.addView(btn("📊 능력치 알림 설정 (방깍 · 공증 · 공속 · 마법회복 · 공증 터짐)", "#D35400") {
             startActivity(Intent(this, StatActivity::class.java))
         })
-        col.addView(TextView(this).apply {
-            text = "ⓘ [MP3 추가] 는 파일 이름으로 여러 개를 한꺼번에 넣는 기능입니다. 이름이 정확히 같아야 적용돼요.\n" +
-                    "  • 보스 인식 음성(보스가 처음 나올 때): 보스이름.mp3\n" +
-                    "     예) 그런트.mp3 · 샤먼.mp3 · 사신.mp3 · 고기슬라임.mp3 · 콜디스트.mp3 · 보호막로봇.mp3\n" +
-                    "     특수보스는 거대 전기로봇.mp3 처럼 띄어쓰기까지 똑같이\n" +
-                    "  • 경보 멘트(경보음이 없는 보스): 준비.mp3 · 변신주의.mp3 · 미티어대비.mp3 · 삭제대비.mp3 · 반파주의.mp3\n" +
-                    "  • 같은 이름이 이미 있으면 새 파일로 바뀝니다.\n" +
-                    "이름 맞추기가 번거로우면 [🎵 보스별 음성 바꾸기] 에서 보스를 고르고 파일만 지정하세요. 경보 음성도 여기서 바꿉니다."
-            setTextColor(Color.parseColor("#FF8C9BA6")); textSize = 11f
-            setPadding(dp(2), dp(4), 0, dp(4))
-        })
+        col.addView(guideLink("MP3 파일 이름 규칙 → 📖 설명서", "voice"))
 
         // ── 보스 위험 경보 ──
         buildWarnings(col)
@@ -692,10 +670,6 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(4), dp(4), dp(4), dp(4))
         }
         col.addView(backupStatusView)
-        col.addView(body("직접 캡처한 사진은 앱을 껐다 켜도, 업데이트해도 그대로 남습니다. " +
-                "앱을 '삭제' 할 때만 지워지므로, 등록할 때마다 '${Backup.LOCATION}' 에도 자동으로 한 장씩 남겨 둡니다. " +
-                "설정(위치·크기·볼륨·인식위치·멘트)도 '설정백업' 한 장으로 자동 저장됩니다. (깃허브 열쇠는 담지 않습니다) " +
-                "앱을 다시 깔았다면 [백업에서 되살리기] 에서 여러 장을 한꺼번에 골라 되살리세요."))
 
         // ── 기본 자료 ──
         col.addView(h("기본 자료"))
@@ -738,12 +712,20 @@ class MainActivity : AppCompatActivity() {
         col.addView(adv)
         buildAdvanced(adv)
 
-        col.addView(body(
-            "\n⚠️ 안드로이드 제약\n" +
-            "· 앱을 다시 켜면 화면 캡처 동의가 다시 필요합니다 (OS 규칙이라 생략 불가)\n" +
-            "· 상태바에 '화면 공유 중' 표시가 계속 남습니다\n" +
-            "· 화면이 꺼지면 캡처가 끊깁니다. 게임 중에는 문제되지 않습니다"
-        ))
+        // ── 자세한 사용설명서 (v5.6) — 설명은 모두 여기에 ──
+        col.addView(Button(this).apply {
+            text = "📖 자세한 사용설명서"
+            textSize = 17f
+            setTextColor(Color.WHITE)
+            setTypeface(typeface, Typeface.BOLD)
+            isAllCaps = false
+            background = android.graphics.drawable.GradientDrawable().apply {
+                cornerRadius = dp(14).toFloat()
+                setColor(Color.parseColor("#FF1F618D"))
+                setStroke(dp(1), Color.parseColor("#FF5DADE2"))
+            }
+            setOnClickListener { startActivity(Intent(this@MainActivity, ManualActivity::class.java)) }
+        }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(56)).also { it.setMargins(0, dp(20), 0, dp(4)) })
 
         return outer
     }
@@ -755,7 +737,6 @@ class MainActivity : AppCompatActivity() {
     private fun buildWarnings(col: LinearLayout) {
         col.addView(h("보스 위험 경보 목표 시간 (기준 초)"))
         col.addView(check("위험 경보 사용", Prefs.warningEnabled(this)) { Prefs.setWarningEnabled(this, it) })
-        col.addView(body("일반은 2배속, 침공은 1배속 플레이가 많아 시간을 다르게 설정할 수 있어요."))
 
         val fields = ArrayList<Pair<EditText, () -> Int>>()
         fun numField(initial: Int, onSet: (Int) -> Unit): EditText = EditText(this).apply {
@@ -834,8 +815,6 @@ class MainActivity : AppCompatActivity() {
             for ((et, get) in fields) et.setText(get().toString())
             toast("위험 경보 시간을 기본값으로 되돌렸습니다")
         })
-        col.addView(body("경보음은 보스별 기본 경보음 MP3(${AssetInstaller.alarmCount(this)}개)를 씁니다. " +
-                "경보음이 없는 보스는 경보 멘트(준비·변신주의·미티어대비 등)를 읽어 줍니다."))
     }
 
     /** 초를 "(1분57초)" 꼴로. 59초 이하는 "(57초)", 딱 떨어지면 "(2분)". 숫자가 아니면 빈 글자 */
@@ -882,19 +861,10 @@ class MainActivity : AppCompatActivity() {
         })
 
         col.addView(h("남은 보스 4마리 예측 (침공)"))
-        col.addView(body(
-            "침공에서 70R 보스가 나와 남은 후보가 4마리가 되면, 그 4마리를 사진으로 보여 주고 " +
-            "\"80라운드 예상보스는 사신, 그런트, 샤먼, 매지션이 남아 있습니다. 사신 40퍼센트로 가장 높습니다\" 처럼 읽어 줍니다. " +
-            "이름은 확률이 높은 순서대로 읽고, 확률은 그동안 쌓인 침공 기록(분석 화면의 판 수)으로 PC판과 같은 방식으로 계산합니다. " +
-            "기록이 하나도 없으면 이름만 읽습니다. 사진 크기·위치는 게임 위 [보스설정] → [위치조절] 에서 바꿉니다."
-        ))
+        col.addView(guideLink("80R 안내가 어떻게 나오나요? → 📖 설명서", "r80"))
         col.addView(check("남은 보스 4마리 화면·음성 안내", Prefs.remainEnabled(this)) {
             Prefs.setRemainEnabled(this, it)
         })
-        col.addView(body("태초 모드: 30·60·80라운드에는 태초 전용 보스(나하투·반파이어·블랑카) 3마리가 돌아가며 나옵니다. " +
-                "2마리가 확인되면(60R 보스) 5초 뒤에 남은 1마리 사진을 같은 자리·크기로 3초 띄우고 " +
-                "\"80라운드 보스 블랑카입니다\" 처럼 읽어 줍니다. 나하투일 때만 \"80라운드 나하투 로카 또는 우치 준비하세요\" 라고 읽어 줍니다. " +
-                "읽는 문장은 [🎵 보스별 음성 · 멘트 바꾸기] 의 '80R' 줄에서 바꿀 수 있습니다. 사진은 서서히 사라집니다."))
         col.addView(check("태초 80R 확정 화면·음성 안내", Prefs.normal80Enabled(this)) {
             Prefs.setNormal80Enabled(this, it)
         })
@@ -907,12 +877,7 @@ class MainActivity : AppCompatActivity() {
         })
 
         col.addView(h("화면 공유 확인창 없애기 (뮤뮤플레이어 · 루팅 기기)"))
-        col.addView(body(
-            "[시작] 할 때 뜨는 '화면을 공유하시겠습니까?' 창은 안드로이드 규칙이라 보통은 없앨 수 없습니다. " +
-            "다만 루트 권한이 있는 기기(뮤뮤플레이어 설정 → 루트 권한 켜기 등)에서는 한 번 허용해 두면 " +
-            "다음부터 창 없이 바로 시작됩니다. (안드로이드 13 이하에서 동작, 기기에 따라 안 될 수 있음)\n" +
-            "PC에 연결해 직접 할 때: adb shell appops set $packageName PROJECT_MEDIA allow"
-        ))
+        col.addView(body("루트 권한이 있는 기기(뮤뮤 등)만 · 안드로이드 13 이하"))
         col.addView(row(
             btn("🔓 확인창 없애기 (루트)", "#8E44AD") { setProjectionAppOp(true) },
             btn("↺ 되돌리기", "#7F8C8D") { setProjectionAppOp(false) }
@@ -931,10 +896,7 @@ class MainActivity : AppCompatActivity() {
         ))
         // v4.2: 폰·뮤뮤·PC 보스 통계를 깃허브 한 곳에 모아 자동으로 합친다
         col.addView(h("통계 자동 동기화 (PC · 폰 · 뮤뮤)"))
-        col.addView(body("폰·뮤뮤·PC 프로그램이 쌓은 보스 등장 통계를 깃허브(${GitHubSync.REPO} 의 stats 폴더) 한 곳에 모아, " +
-                "어디서 방송하든 합친 통계로 남은 보스 확률을 계산합니다. 각 기기는 자기 숫자만 올려서 서로 덮어쓰지 않습니다. " +
-                "깃허브 열쇠가 들어 있고 '깃허브 자동 저장'이 켜져 있으면 따로 누를 것 없이 알아서 맞춥니다. " +
-                "(앱을 켤 때 · 한 판이 끝날 때 · 확률을 알리기 전 · 감시 중 3분마다)"))
+        col.addView(body("깃허브 열쇠가 있으면 켤 때 · 판이 끝날 때 · 3분마다 자동으로 맞춥니다."))
         statsInfoView = TextView(this).apply {
             setTextColor(Color.WHITE); textSize = 12f
             setLineSpacing(0f, 1.2f)
@@ -964,6 +926,17 @@ class MainActivity : AppCompatActivity() {
         setTextColor(ACCENT); textSize = 15f
         setTypeface(typeface, Typeface.BOLD)
         setPadding(0, dp(16), 0, dp(6))
+    }
+
+    /** 설명서의 그 부분으로 바로 가는 작은 글자 링크 (긴 설명 대신) */
+    private fun guideLink(text: String, section: String) = TextView(this).apply {
+        this.text = text
+        setTextColor(Color.parseColor("#FF5DADE2")); textSize = 12f
+        paintFlags = paintFlags or android.graphics.Paint.UNDERLINE_TEXT_FLAG
+        setPadding(dp(2), dp(4), dp(2), dp(4))
+        setOnClickListener {
+            startActivity(Intent(this@MainActivity, ManualActivity::class.java).putExtra(ManualActivity.EXTRA_SECTION, section))
+        }
     }
 
     private fun body(text: String) = TextView(this).apply {
@@ -1202,10 +1175,9 @@ class MainActivity : AppCompatActivity() {
         a11yOnBtn?.visibility = if (a11y && !a11yOn) View.VISIBLE else View.GONE
         findGameBtn?.visibility = if (a11y && a11yOn) View.VISIBLE else View.GONE
         methodView?.text = if (!a11y)
-            "📺 화면 공유 — 가장 빠름 (0.15초마다). [시작] 할 때 '화면을 공유하시겠습니까?' 확인창이 뜹니다.\n" +
-            "뮤뮤플레이어에서 화면이 어두워지고 멈추면 → 뒤로가기 → '접근성' 을 고르세요."
+            "📺 화면 공유 — 가장 빠름. [시작] 할 때 확인창이 뜹니다."
         else if (a11yOn)
-            "♿ 접근성 — 켜져 있음 ✔. 확인창 없이 바로 시작합니다. (약 0.4초마다 확인)\n" +
+            "♿ 접근성 — 켜짐 ✔ (확인창 없이 시작)\n" +
             "감시 화면: " + (Bus.gameLabel?.let { "$it (화면 #${Bus.gameDisplay})" }
                 ?: "게임을 켜면 자동으로 찾아서 그 화면(뮤뮤 탭)에 보스 사진을 띄웁니다") +
             (if (Bus.overlayDisplay >= 0) " · 보스 사진 표시: 화면 #${Bus.overlayDisplay}" else "")
@@ -1244,8 +1216,10 @@ class MainActivity : AppCompatActivity() {
             Bus.lobby -> "● 감시 중 · 로비"
             else -> "● 감시 중"
         }).append("   ")
-        sb.append(mode.label).append(" 모드 · ").append(PcDefaults.speedLabel(mode, Prefs.speedLock(this))).append('\n')
-        sb.append("감시 영역: 폰 전체 화면 (자동)\n")
+        sb.append(mode.label).append(" 모드 · ").append(
+            if (Prefs.speedLock(this)) PcDefaults.speedLabel(mode, true)
+            else "배속 자동" + if (Bus.running) " (지금 ${Bus.speed}배속)" else ""
+        ).append('\n')
         if (order.isEmpty()) {
             sb.append("아직 인식된 보스가 없습니다")
         } else {

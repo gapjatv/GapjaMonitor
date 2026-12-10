@@ -79,22 +79,20 @@ class StatActivity : AppCompatActivity() {
             setTextColor(Color.parseColor("#FF1ABC9C")); textSize = 19f
             setTypeface(typeface, Typeface.BOLD)
         })
-        col.addView(small(
-            "게임 화면 아래쪽 능력치 줄(아이콘 + 숫자)을 1초에 한 번 읽습니다.\n" +
-            "• 숫자가 체크한 구간 '이상' 이 되면 그 구간 소리를 한 번 읽어요. 예) 마법회복 250 이상 ~ 300 미만 → \"마법회복250\"\n" +
-            "• 같은 숫자를 2번 연속 읽어야 확정합니다 (숫자가 바뀌며 튀어나오는 순간은 거름).\n" +
-            "• 룰렛 등에 가려서 안 보이면 이전 값을 그대로 두고, 다시 보였을 때 바뀌었으면 그때 알립니다.\n" +
-            "• 능력치가 아직 없으면 아이콘도 없습니다. 생기면 그때부터 읽어요. 아이콘 순서·자리가 바뀌어도 괜찮습니다.\n" +
-            "• 떨어졌다가 다시 올라오면 그 구간을 또 알려 줍니다 (같은 구간이 5초 안에 반복될 때만 막음).\n" +
-            "• 🏅 목표 이상이 되면 게임 위 능력치 창의 숫자가 금색으로 바뀝니다 (기본: 방깍 700 · 공증 1200 · 공속 120 · 마법회복 550).\n" +
-            "• 80R 보스까지 인식되면 그때의 능력치를 판 기록과 함께 서버(구글 시트)에 남깁니다.\n" +
-            "• 능력치 줄은 자리를 정해 두지 않고 화면 아래쪽(세로 40~97%) 어디에 있든 아이콘 모양으로 찾습니다.\n" +
-            "  핸드폰·태블릿처럼 화면 비율이 달라 아이콘 크기가 달라도 여러 크기로 맞춰 보고 맞는 크기를 기억해요.\n" +
-            "• 뮤뮤는 세로 화면에서 가장 잘 읽힙니다. 가로 모드 안의 작은 세로 게임은 숫자가 작아 잘 안 읽힐 수 있어요."
-        ))
+        col.addView(small("숫자가 체크한 구간 '이상' 이 되면 그 구간 소리를 한 번 읽어요."))
+        col.addView(TextView(this).apply {
+            text = "자세한 설명 → 📖 사용설명서 '능력치 알림'"
+            setTextColor(Color.parseColor("#FF5DADE2")); textSize = 12f
+            paintFlags = paintFlags or android.graphics.Paint.UNDERLINE_TEXT_FLAG
+            setPadding(0, dp(2), 0, dp(6))
+            setOnClickListener {
+                startActivity(android.content.Intent(this@StatActivity, ManualActivity::class.java)
+                    .putExtra(ManualActivity.EXTRA_SECTION, "stat"))
+            }
+        })
 
         col.addView(check("능력치 알림 켜기", Prefs.statEnabled(this)) { Prefs.setStatEnabled(this, it) })
-        col.addView(check("게임 위 능력치 화면 보이기 (위치·크기는 게임 위 [위치조절])", Prefs.statShow(this)) {
+        col.addView(check("게임 위 능력치 화면 보이기", Prefs.statShow(this)) {
             Prefs.setStatShow(this, it)
         })
         col.addView(check("내려갈 때도 그 구간 읽기 (기본: 올라갈 때만)", Prefs.statDownAlso(this)) {

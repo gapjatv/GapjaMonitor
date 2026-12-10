@@ -141,7 +141,8 @@ object Pool {
     }
 
     /** 끝난 판 한 건을 보낼 목록에 넣고 바로 보내 본다 — stats80: 80R 보스가 인식된 순간의 능력치 (v5.5, 없으면 null) */
-    fun enqueueGame(ctx: Context, rec: GameRecord, stats80: Map<String, Int>? = null) {
+    fun enqueueGame(ctx: Context, rec: GameRecord, stats80: Map<String, Int>? = null,
+                    statsLast: Map<String, Int>? = null) {
         val app = ctx.applicationContext
         try {
             if (rec.main.isEmpty()) return
@@ -152,6 +153,8 @@ object Pool {
                 o.put("main", JSONArray(rec.main))
                 o.put("special", JSONArray(rec.special))
                 if (stats80 != null) o.put("s80", StatTiers.s80Param(stats80))
+                // v5.6: 80R 전에 끝난 판은 끝날 때의 마지막 능력치 (80R 실패 판 비교용)
+                if (statsLast != null && statsLast.isNotEmpty()) o.put("slast", StatTiers.s80Param(statsLast))
                 arr.put(o)
                 val keep = JSONArray()
                 for (i in maxOf(0, arr.length() - PENDING_MAX) until arr.length()) keep.put(arr.get(i))
@@ -181,6 +184,7 @@ object Pool {
                 "main" to join(o.optJSONArray("main")),
                 "special" to join(o.optJSONArray("special")),
                 "s80" to o.optString("s80", ""),
+                "slast" to o.optString("slast", ""),
                 "src" to who.src
             ) ?: break
             val res = call(url) ?: break

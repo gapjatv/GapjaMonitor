@@ -210,8 +210,8 @@ class OverlayService : Service() {
     /** 붙어 있는 창을 모두 뗀다 */
     private fun removeAllWindows() {
         if (zoneView != null) finishZoneEdit(fast = true, save = false)
-        if (editing) { editing = false; hidePanel() }
-        hideLoading()
+        if (editing) { editing = false; hidePanel(fast = true); hideEditBar(fast = true) }
+        hideLoading(fast = true)
         hideNotice()
         removeRemain()
         removeStat()
@@ -681,8 +681,7 @@ class OverlayService : Service() {
             }
             setOnClickListener {
                 wakeChip()
-                menu.visibility = View.GONE
-                syncModeTag()
+                setMenuShown(menu, false)   // v5.6: 메뉴는 부드럽게 흐려지며 닫힌다
                 action()
             }
         }
@@ -765,7 +764,7 @@ class OverlayService : Service() {
                         if (first) { Prefs.setChipMoved(this, true); applyChipHighlight(false) }
                     } else {
                         refreshMenu()
-                        menu.visibility = if (menu.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+                        setMenuShown(menu, menu.visibility != View.VISIBLE || menuClosing)
                         syncModeTag()
                     }
                     wakeChip()
@@ -782,6 +781,43 @@ class OverlayService : Service() {
         if (!Prefs.chipMoved(this)) applyChipHighlight(true)
         syncModeTag()
         wakeChip()
+    }
+
+    /** 메뉴가 흐려지며 닫히는 중인지 (v5.6) */
+    private var menuClosing = false
+
+    /** [보스설정] 메뉴 열기/닫기 — 열 때는 살짝 나타나고, 닫을 때는 부드럽게 흐려진 뒤 접힌다 (v5.6) */
+    private fun setMenuShown(menu: View, show: Boolean) {
+        menu.animate().cancel()
+        if (show) {
+            menuClosing = false
+            if (menu.visibility != View.VISIBLE) menu.alpha = 0f
+            menu.visibility = View.VISIBLE
+            menu.animate().alpha(1f).setDuration(POPUP_FADE_IN_MS).start()
+        } else {
+            if (menu.visibility != View.VISIBLE) return
+            menuClosing = true
+            menu.animate().alpha(0f).setDuration(POPUP_FADE_MS).withEndAction {
+                if (menuClosing) {
+                    menuClosing = false
+                    menu.visibility = View.GONE
+                    menu.alpha = 1f
+                    syncModeTag()
+                }
+            }.start()
+        }
+    }
+
+    /** 오버레이 창을 터치를 막고 부드럽게 흐리게 한 뒤 뗀다 — 모든 팝업·설정창은 이렇게 사라진다 (v5.6) */
+    private fun fadeRemove(v: View, lp: WindowManager.LayoutParams?) {
+        lp?.let {
+            it.flags = it.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+            try { wm?.updateViewLayout(v, it) } catch (_: Exception) {}
+        }
+        v.animate().cancel()
+        v.animate().alpha(0f).setDuration(POPUP_FADE_MS).withEndAction {
+            try { wm?.removeView(v) } catch (_: Exception) {}
+        }.start()
     }
 
     private var menuStart: TextView? = null
@@ -1003,10 +1039,12 @@ class OverlayService : Service() {
             // ① 태초 저장 끝 → ② 침공 조절 화면으로 (위치·크기는 손을 뗄 때마다 이미 저장돼 있다)
             setupStep = 2
             editInv = true
-            hidePanel()
+            val reopen = panel != null   // 세부설정을 열어 두었으면 침공 내용으로 다시 연다
+            hidePanel(fast = true)
             remainShownItems = emptyList()
             render()          // 침공 자리로 사진 줄·80R 창을 옮긴다
-            showPanel()
+            if (reopen) showPanel()
+            syncEditBar()
             Toast.makeText(this, "태초 위치를 저장했습니다. 이어서 침공 위치를 맞춰 주세요", Toast.LENGTH_SHORT).show()
             return
         }
@@ -1031,7 +1069,9 @@ class OverlayService : Service() {
         if (!on) { editInv = null; setupStep = 0 }
         cancelPreviewFade()
         applyStripTouchMode()
-        if (on) showPanel() else hidePanel()
+        // v5.6: 위치조절을 시작하면 화면 아래에 [✔ 완료 (저장)] [세부설정] 만 나온다.
+        //       세부설정 창은 [세부설정] 을 눌러야 열리고, 그 안의 [닫기] 로 세부설정만 닫는다.
+        if (on) showEditBar() else { hidePanel(); hideEditBar() }
         if (!on && previewOnly && strip != null) startPreviewFade()
         render()
     }
@@ -1087,10 +1127,6 @@ class OverlayService : Service() {
             }
         }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
             .also { it.bottomMargin = dp(3) })
-        box.addView(label(
-            if (inv) "침공 80R 예상보스 창과 침공 보스 11마리 줄(특수보스 포함)을 게임 화면에 맞춰 주세요."
-            else "태초 80R 확정 보스 창과 태초 보스 8마리 줄을 게임 화면에 맞춰 주세요."
-        ).apply { textSize = 11f; setTypeface(typeface, Typeface.NORMAL); setTextColor(Color.parseColor("#FFD5DEE6")) })
 
         // 보스흐림설정 — 보스 사진(남은 보스 4마리 포함)이 보이는 정도. 100% = 또렷하게
         val dimLabel = label("")
@@ -1248,14 +1284,19 @@ class OverlayService : Service() {
             })
         })
 
-        val done = Button(uiCtx).apply {
-            text = if (setupStep == 1) "완료 (태초 저장) → 다음: 침공" else "완료 (저장)"
-            setTextColor(Color.WHITE); isAllCaps = false
-            minHeight = 0; minimumHeight = 0; setPadding(0, 0, 0, 0)
-            setBackgroundColor(Color.parseColor("#16A085"))
-            setOnClickListener { finishEditStep() }
+        // v5.6: 세부설정 창에는 [닫기] — 세부설정만 닫는다. 저장은 화면 아래 [✔ 완료 (저장)] 로.
+        val close = TextView(uiCtx).apply {
+            text = "닫기"
+            setTextColor(Color.WHITE); textSize = 14f
+            setTypeface(typeface, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            background = GradientDrawable().apply {
+                cornerRadius = dp(10).toFloat()
+                setColor(Color.parseColor("#FF5D6D7E"))
+            }
+            setOnClickListener { hidePanel() }
         }
-        box.addView(done, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(36)).also { it.topMargin = dp(4) })
+        box.addView(close, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(36)).also { it.topMargin = dp(4) })
 
         // ── v5.4: 설정 창을 끌어서 옮기고 크기를 바꾼다 ──
         //   • 위쪽 '⠿ 설정창' 줄을 끌면 이동 · [－][＋] 로 바로 작게/크게 · 오른쪽 아래 ◢ 를 끌면 자유롭게 크기 조절
@@ -1321,6 +1362,10 @@ class OverlayService : Service() {
         applyPanelScrollMode()
         panel = frame
         try { wm?.addView(frame, panelLp) } catch (_: Exception) { panel = null }
+        // v5.6: 살짝 나타난다
+        frame.alpha = 0f
+        frame.animate().alpha(1f).setDuration(POPUP_FADE_IN_MS).start()
+        syncEditBar()
         if (wantBottom) frame.post {
             val lp = panelLp ?: return@post
             if (panel !== frame) return@post
@@ -1392,6 +1437,7 @@ class OverlayService : Service() {
         again(panel, panelLp)
         again(strip, stripLp)
         again(chip, chipLp)
+        again(editBar, editBarLp)   // v5.6: [✔ 완료 (저장)] [세부설정] 은 맨 위
     }
 
     // ── 인식위치 조절 (v3.6) ─────────────────────────────────────
@@ -1493,12 +1539,99 @@ class OverlayService : Service() {
         }.start()
     }
 
-    private fun hidePanel() {
+    /** 세부설정 창을 닫는다 — 평소에는 부드럽게 흐려지며 사라진다 (fast = 바로 떼기: 앱 종료·화면 전환 때) */
+    private fun hidePanel(fast: Boolean = false) {
         panelAnim?.cancel(); panelAnim = null
         val p = panel ?: return
-        try { wm?.removeView(p) } catch (_: Exception) {}
         panel = null
         panelScroll = null
+        if (fast) {
+            p.animate().cancel()
+            try { wm?.removeView(p) } catch (_: Exception) {}
+        } else fadeRemove(p, panelLp)
+        syncEditBar()
+    }
+
+    // ── v5.6: 위치조절 중 화면 아래 [✔ 완료 (저장)] [세부설정] ──
+    //   인식위치 조절의 [✔ 완료 (저장)] 와 같은 모양. 오른쪽 작은 [세부설정] 을 누르면 세부설정 창이 열리고 닫힌다.
+    private var editBar: LinearLayout? = null
+    private var editBarLp: WindowManager.LayoutParams? = null
+    private var editBarDone: TextView? = null
+    private var editBarDetail: TextView? = null
+
+    private fun showEditBar() {
+        if (editBar != null) { syncEditBar(); return }
+        val bar = LinearLayout(uiCtx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val done = TextView(uiCtx).apply {
+            setTextColor(Color.WHITE)
+            setTypeface(typeface, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            setPadding(dp(8), 0, dp(8), 0)
+            setShadowLayer(dp(2).toFloat(), 0f, 0f, Color.parseColor("#80000000"))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(14).toFloat()
+                setColor(Color.parseColor("#F216A085"))
+                setStroke(dp(1), Color.parseColor("#99FFFFFF"))
+            }
+            setOnClickListener { finishEditStep() }
+        }
+        val detail = TextView(uiCtx).apply {
+            text = "세부\n설정"
+            setTextColor(Color.WHITE); textSize = 11f
+            setTypeface(typeface, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            setLineSpacing(0f, 0.9f)
+            background = GradientDrawable().apply {
+                cornerRadius = dp(12).toFloat()
+                setColor(Color.parseColor("#F22C3E50"))
+                setStroke(dp(1), Color.parseColor("#FF1ABC9C"))
+            }
+            setOnClickListener { if (panel != null) hidePanel() else showPanel() }
+        }
+        bar.addView(done, LinearLayout.LayoutParams(dp(200), dp(48)))
+        bar.addView(detail, LinearLayout.LayoutParams(dp(50), dp(48)).also { it.marginStart = dp(6) })
+        val lp = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            overlayType(),
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            y = dp(36)
+        }
+        try { wm?.addView(bar, lp) } catch (_: Exception) { return }
+        editBar = bar; editBarLp = lp; editBarDone = done; editBarDetail = detail
+        bar.alpha = 0f
+        bar.animate().alpha(1f).setDuration(POPUP_FADE_IN_MS).start()
+        syncEditBar()
+        restack()
+    }
+
+    /** 완료 버튼 글자(처음 설정 단계)와 [세부설정] 이 열려 있는지 색으로 맞춘다 */
+    private fun syncEditBar() {
+        val done = editBarDone ?: return
+        when (setupStep) {
+            1 -> { done.text = "✔ 완료 (태초 저장)\n다음: 침공"; done.textSize = 13f }
+            2 -> { done.text = "✔ 완료 (침공 저장)"; done.textSize = 15f }
+            else -> { done.text = "✔ 완료 (저장)"; done.textSize = 15f }
+        }
+        (editBarDetail?.background as? GradientDrawable)?.setColor(
+            Color.parseColor(if (panel != null) "#F21ABC9C" else "#F22C3E50"))
+    }
+
+    private fun hideEditBar(fast: Boolean = false) {
+        val b = editBar ?: return
+        val lp = editBarLp
+        editBar = null; editBarLp = null; editBarDone = null; editBarDetail = null
+        if (fast) {
+            b.animate().cancel()
+            try { wm?.removeView(b) } catch (_: Exception) {}
+        } else fadeRemove(b, lp)
     }
 
     // ── 설정 창 크기 (v5.4) ──
@@ -1686,10 +1819,12 @@ class OverlayService : Service() {
         main.postDelayed(hideLoadingRunnable, 5000)
     }
 
-    private fun hideLoading() {
+    private fun hideLoading(fast: Boolean = false) {
         main.removeCallbacks(hideLoadingRunnable)
-        loading?.let { try { wm?.removeView(it) } catch (_: Exception) {} }
+        val v = loading ?: return
         loading = null
+        if (fast) { v.animate().cancel(); try { wm?.removeView(v) } catch (_: Exception) {} }
+        else fadeRemove(v, null)   // v5.6: 부드럽게 사라진다
     }
 
     // ── 그리기 ───────────────────────────────────────────────────
@@ -2218,7 +2353,7 @@ class OverlayService : Service() {
         main.removeCallbacks(resizeTick)
         main.removeCallbacks(remainTick)
         main.removeCallbacks(statTick)
-        hideLoading()
+        hideLoading(fast = true)
         hideNotice()
         Bus.onCropOpened = null
         Bus.onNotice = null
@@ -2226,7 +2361,8 @@ class OverlayService : Service() {
         Bus.removeChangeListener(listener)
         if (zoneView != null) finishZoneEdit(fast = true, save = true)
         Bus.zoneEditing = false
-        hidePanel()
+        hidePanel(fast = true)
+        hideEditBar(fast = true)
         try { if (remain != null) wm?.removeView(remain) } catch (_: Exception) {}
         try { if (statView != null) wm?.removeView(statView) } catch (_: Exception) {}
         statView = null
@@ -2237,6 +2373,10 @@ class OverlayService : Service() {
     }
 
     companion object {
+        /** v5.6: 팝업·설정창이 사라지는 시간 (부드럽게 흐려짐) / 나타나는 시간 */
+        private const val POPUP_FADE_MS = 260L
+        private const val POPUP_FADE_IN_MS = 160L
+
         /** 이 시간 동안 안 쓰면 [보스설정] 버튼을 흐리게 한다 */
         private const val IDLE_FADE_MS = 60_000L
         private const val IDLE_ALPHA = 0.3f

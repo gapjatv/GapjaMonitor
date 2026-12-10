@@ -107,6 +107,18 @@ class CaptureService : Service() {
     private var speedNextCheck = 0L
     /** 지금 게임 배속 — 고정이면 2 */
     private var currentSpeed = 2
+    /** v5.6: 배속 버튼(▶x2) 색으로 1배속/2배속 읽기 */
+    private var speedReader: SpeedReader? = null
+    private var speedReaderTried = false
+    /** 같은 결과가 2번 연달아 나와야 바꾼다 */
+    private var speedCand = 0
+    private var speedCandN = 0
+    /** 버튼에서 마지막으로 배속을 읽은 시각 (이 동안은 등록 사진으로 찾지 않는다) */
+    private var speedSeenAt = 0L
+    /** 버튼 자리를 찾았다고 로그로 알렸는지 */
+    private var speedLockLogged: Double? = null
+    /** 마지막으로 화면에서 확인한 배속 — 새 판이 시작될 때 이것부터 쓴다 (아직 모르면 2 = 알림이 늦지 않게) */
+    private var lastAutoSpeed = 2
 
     // ── 위험 경보 타이머 (PC schedule_warning) ──
     private class Warn(val boss: String, val mode: GameMode, val base: Double, val gen: Int) {
@@ -281,7 +293,8 @@ class CaptureService : Service() {
         Bus.mode = mode
         Bus.onState(session, seq)
         OverlayService.start(this)
-        currentSpeed = if (Prefs.speedLock(this)) 2 else 1
+        currentSpeed = if (Prefs.speedLock(this)) 2 else lastAutoSpeed
+        speedCand = 0; speedCandN = 0
         Bus.speed = currentSpeed
         lobbyNextCheck = 0L; lobbyQuietUntil = 0L; inLobby = false
         lastNoticeLobby = null
@@ -597,9 +610,11 @@ class CaptureService : Service() {
             processStats(now)
 
             // ② 배속 — 배속 고정을 끈 경우만 화면에서 1배속/2배속을 읽는다
+            //    v5.6: 배속 버튼(▶x2) 색으로 읽는 것이 기본 (능력치 띠와 함께, processStats 안에서).
+            //    버튼을 아직 못 찾았거나 30초 넘게 못 읽었을 때만 등록한 배속 사진(1배속상태·2배속상태)으로 찾는다 (보조).
             if (!Prefs.speedLock(this) && now >= speedNextCheck) {
                 speedNextCheck = now + SPEED_CHECK_MS
-                checkSpeed(scr, lobbyRg)
+                if (now - speedSeenAt > SPEED_BUTTON_FRESH_MS) checkSpeed(scr, lobbyRg)
             }
 
             // ③ 보스 — 인식위치(전체보스 / 시공보스) 안에서만 찾는다. 지금 모드(태초/침공)의 보스 목록만 찾는다.
@@ -965,12 +980,48 @@ class CaptureService : Service() {
             else -> currentSpeed
         }
         if (newSpeed != currentSpeed) {
-            currentSpeed = newSpeed
-            Bus.speed = newSpeed
-            Bus.settingsChanged()
-            Bus.log(if (newSpeed == 2) "⏩ [게임 속도 감지] 2배속 (2x ${pct(s2)} / 1x ${pct(s1)})"
-                    else "▶️ [게임 속도 감지] 1배속 (1x ${pct(s1)} / 2x ${pct(s2)})")
+            applySpeed(newSpeed, if (newSpeed == 2) "등록 사진 · 2x ${pct(s2)} / 1x ${pct(s1)}"
+                                 else "등록 사진 · 1x ${pct(s1)} / 2x ${pct(s2)}")
         }
+    }
+
+    /** 배속을 바꾸고 알린다 (경보 타이머는 다음 틱부터 새 배속으로 흐른다) */
+    private fun applySpeed(newSpeed: Int, how: String) {
+        currentSpeed = newSpeed
+        lastAutoSpeed = newSpeed
+        Bus.speed = newSpeed
+        Bus.settingsChanged()
+        Bus.log(if (newSpeed == 2) "⏩ [게임 속도 감지] 2배속 ($how)" else "▶️ [게임 속도 감지] 1배속 ($how)")
+    }
+
+    /**
+     * v5.6: 능력치 띠에서 배속 버튼(▶x2) 색을 읽는다.
+     *   초록 = 2배속, 회색 = 1배속. 룰렛·창에 가려지면 '모름' → 마지막으로 확인한 배속 그대로.
+     *   같은 결과가 2번(약 2초) 연달아 나오면 바꾼다.
+     */
+    private fun readSpeed(band: Mat, now: Long) {
+        var reader = speedReader
+        if (reader == null) {
+            if (speedReaderTried) return
+            speedReaderTried = true
+            reader = SpeedReader.load { p -> try { assets.open(p).use { it.readBytes() } } catch (_: Exception) { null } }
+            if (reader == null) { Bus.log("⚠️ [배속] 배속 버튼 인식 자료를 불러오지 못해 등록 사진으로만 찾습니다."); return }
+            speedReader = reader
+        }
+        val got = reader.read(band, statBandScale, statReader?.lockedFactor)
+        val lf = reader.lockedFactor
+        if (lf != speedLockLogged) {
+            speedLockLogged = lf
+            if (lf != null && statFrameH > 0) {
+                val frac = (statBandY0 + reader.lastCenterY) * 100 / statFrameH
+                Bus.log("⏩ [배속] 배속 버튼(▶x2)을 찾았습니다 — 화면 세로 약 ${frac}% 자리 · 버튼 색(초록=2배속, 회색=1배속)으로 자동으로 읽습니다")
+            }
+        }
+        if (got == 0) return
+        speedSeenAt = System.currentTimeMillis()
+        if (got == speedCand) speedCandN++ else { speedCand = got; speedCandN = 1 }
+        if (speedCandN >= 2 && got != currentSpeed) applySpeed(got, if (got == 2) "버튼 초록" else "버튼 회색")
+        else if (speedCandN >= 2) lastAutoSpeed = got
     }
 
     /**
@@ -1389,7 +1440,7 @@ class CaptureService : Service() {
      *
      * 설정한 시간은 '게임 안 시간'이다. 실제로는 배속만큼 빨리 흐른다.
      *   • 배속 고정(기본): 태초는 항상 2배속, 침공은 앞 30% 만 2배속이고 나머지는 1배속
-     *   • 배속 자동 인식: 화면에서 읽은 배속 (태초가 1배속으로 잡히면 2배속으로 보정)
+     *   • 배속 자동 인식: 화면에서 읽은 배속 (v5.6: 배속 버튼 색 · 태초도 1배속이면 1배속으로 계산)
      * 보스가 되돌리기·초기화로 사라지면 타이머도 취소된다.
      */
     private fun scheduleWarning(name: String, mode: GameMode) {
@@ -1401,9 +1452,9 @@ class CaptureService : Service() {
                 val er = PcDefaults.INVASION_EARLY_2X_PCT / 100.0
                 base * er / 2.0 + base * (1 - er)
             } else base / 2.0
-        } else base / max(1, if (mode == GameMode.NORMAL) max(2, currentSpeed) else currentSpeed)
+        } else base / max(1, currentSpeed)
         Bus.log("⏳ [$name] (${mode.label}) 위험 경보 타이머 — 목표 ${base.toInt()}초 / " +
-                "${PcDefaults.speedLabel(mode, locked)} → 약 ${expect.toInt()}초 뒤 알림")
+                "${if (locked) PcDefaults.speedLabel(mode, true) else "배속 자동 · 지금 ${currentSpeed}배속"} → 약 ${expect.toInt()}초 뒤 알림")
         warns.removeAll { it.boss == name }
         warns.add(Warn(name, mode, base, gameGen))
         if (!warnTickerPosted) {
@@ -1430,7 +1481,7 @@ class CaptureService : Service() {
                         if (w.progress < early) 2 else 1
                     } else 2
                 } else {
-                    if (w.mode == GameMode.NORMAL && currentSpeed == 1) 2 else currentSpeed
+                    max(1, currentSpeed)   // v5.6: 태초도 1배속으로 할 수 있어서 화면에서 읽은 배속 그대로
                 }
                 val elapsed = (now - w.lastT) / 1000.0
                 w.lastT = now
@@ -1458,7 +1509,10 @@ class CaptureService : Service() {
         val now = System.currentTimeMillis()
         if (now < statNextAt) return
         statNextAt = now + STAT_READ_MS
-        if (!Prefs.statEnabled(this) || inLobby || Bus.cropVisible || Bus.zoneEditing) return
+        // v5.6: 배속 자동 인식(배속 고정 끔)도 이 띠에서 배속 버튼을 읽는다
+        val wantStat = Prefs.statEnabled(this)
+        val wantSpeed = !Prefs.speedLock(this)
+        if ((!wantStat && !wantSpeed) || inLobby || Bus.cropVisible || Bus.zoneEditing) return
         try {
             // 세로 게임 화면의 가로 범위 — 가로 화면이면 그 안의 세로 게임 화면(양옆 검은 띠 안쪽)
             var gx0 = 0; var gx1 = w
@@ -1474,17 +1528,29 @@ class CaptureService : Service() {
             statBandScale = gw / StatReader.REF_W
             statBandY0 = y0; statFrameH = h
             val key = w.toLong() * 100000L + h + gx0.toLong() * 10_000_000_000L
-            if (key != statFrameKey) { statFrameKey = key; statReader?.resetSearch(); statLockLogged = null }
+            if (key != statFrameKey) { statFrameKey = key; statReader?.resetSearch(); statLockLogged = null; speedReader?.resetSearch(); speedLockLogged = null }
         } catch (e: Throwable) {
             statBand = null
             Log.w(TAG, "능력치 띠 자르기 실패", e)
         }
     }
 
-    /** 잘라 둔 능력치 띠를 읽고, 구간이 바뀌었으면 소리로 알린다 */
+    /** 잘라 둔 띠로 능력치(켜져 있으면)와 배속 버튼(배속 자동 인식이면)을 읽는다 */
     private fun processStats(now: Long) {
         val band = statBand ?: return
         statBand = null
+        try {
+            if (Prefs.statEnabled(this)) readStats(band, now)
+            if (!Prefs.speedLock(this)) {
+                try { readSpeed(band, now) } catch (e: Throwable) { Log.w(TAG, "배속 버튼 읽기 실패", e) }
+            }
+        } finally {
+            try { band.release() } catch (_: Exception) {}
+        }
+    }
+
+    /** 능력치 줄을 읽고, 구간이 바뀌었으면 소리로 알린다 */
+    private fun readStats(band: Mat, now: Long) {
         try {
             var reader = statReader
             if (reader == null) {
@@ -1537,8 +1603,6 @@ class CaptureService : Service() {
             }
         } catch (e: Throwable) {
             Log.w(TAG, "능력치 읽기 실패", e)
-        } finally {
-            try { band.release() } catch (_: Exception) {}
         }
     }
 
@@ -1577,7 +1641,13 @@ class CaptureService : Service() {
                         "누적 ${seq.games.size}판)")
                 // v5.2: 이 판 기록을 서버 시트에 남긴다 (앱 종류 dev 로 표시, 합산 통계에는 안 넣음)
                 // v5.5: 80R 보스까지 인식된 판이면 그때의 능력치도 함께
-                Pool.enqueueGame(this, r, if (r.main.size >= 8) stat80 else null)
+                // v5.6: 80R 전에 끝난 침공 판은 끝날 때의 마지막 능력치도 (80R 실패 판 비교용)
+                val last = if (r.main.size < 8 && session.mode == GameMode.INVASION && Prefs.statEnabled(this)) {
+                    val m = HashMap<String, Int>()
+                    for ((k, t) in statTrackers) t.value?.let { m[k] = it }
+                    m.takeIf { it.isNotEmpty() }
+                } else null
+                Pool.enqueueGame(this, r, if (r.main.size >= 8) stat80 else null, last)
             }
         }
         session.reset()
@@ -1590,7 +1660,8 @@ class CaptureService : Service() {
         gameGen++
         warns.clear()
         speaker.clearQueue()
-        currentSpeed = if (Prefs.speedLock(this)) 2 else 1
+        currentSpeed = if (Prefs.speedLock(this)) 2 else lastAutoSpeed
+        speedCand = 0; speedCandN = 0
         Bus.speed = currentSpeed
         Bus.onState(session, seq)
     }
@@ -1763,6 +1834,8 @@ class CaptureService : Service() {
         private const val MISFIRE_COOLDOWN_SEC = 60.0
         /** 배속 검사 간격 */
         private const val SPEED_CHECK_MS = 600L
+        /** 배속 버튼에서 이 시간 안에 읽었으면 등록 사진으로는 찾지 않는다 (v5.6) */
+        private const val SPEED_BUTTON_FRESH_MS = 30_000L
         /** 경보 타이머 간격 (PC: 0.5초) */
         private const val WARN_TICK_MS = 500L
 
