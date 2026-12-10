@@ -357,6 +357,37 @@ object Prefs {
     fun statEnabled(ctx: Context): Boolean = sp(ctx).getBoolean("stat_on", true)
     fun setStatEnabled(ctx: Context, on: Boolean) = sp(ctx).edit().putBoolean("stat_on", on).apply()
 
+    // ── v5.7: 게임 배속 버튼 둘레의 1X / 2X 표시 ──
+
+    /** 게임 위 1X/2X 표시를 쓸지 (배속 자동일 때만 나온다) */
+    fun speedMarkOn(ctx: Context): Boolean = sp(ctx).getBoolean("speed_mark_on", true)
+    fun setSpeedMarkOn(ctx: Context, on: Boolean) = sp(ctx).edit().putBoolean("speed_mark_on", on).apply()
+
+    /** 화면에서 찾은 게임 배속 버튼 자리 [가운데 x, 가운데 y, 반지름] (화면 가로·세로 비율, 반지름은 가로 비율) — 세로/가로 따로 */
+    fun speedBtnAuto(ctx: Context, landscape: Boolean): FloatArray? =
+        parseFloats(sp(ctx).getString(if (landscape) "speed_btn_auto_l" else "speed_btn_auto_p", null), 3)
+    fun setSpeedBtnAuto(ctx: Context, v: FloatArray, landscape: Boolean) =
+        sp(ctx).edit().putString(if (landscape) "speed_btn_auto_l" else "speed_btn_auto_p", v.joinToString(",")).apply()
+
+    /** 손으로 옮긴 1X/2X 표시 가운데 [x, y] (화면 비율) — 없으면 찾은 자리를 따른다. 세로/가로 따로 */
+    fun speedMarkPos(ctx: Context, landscape: Boolean): FloatArray? =
+        parseFloats(sp(ctx).getString(if (landscape) "speed_mark_pos_l" else "speed_mark_pos_p", null), 2)
+    fun setSpeedMarkPos(ctx: Context, v: FloatArray?, landscape: Boolean) {
+        val k = if (landscape) "speed_mark_pos_l" else "speed_mark_pos_p"
+        sp(ctx).edit().apply { if (v == null) remove(k) else putString(k, v.joinToString(",")) }.apply()
+    }
+
+    /** 1X/2X 표시 크기 배율 (1.0 = 처음 크기, 게임 버튼보다 조금 큼) */
+    fun speedMarkScale(ctx: Context): Float = sp(ctx).getFloat("speed_mark_scale", 1f)
+    fun setSpeedMarkScale(ctx: Context, v: Float) = sp(ctx).edit().putFloat("speed_mark_scale", v.coerceIn(0.6f, 2.5f)).apply()
+
+    private fun parseFloats(s: String?, n: Int): FloatArray? {
+        if (s.isNullOrBlank()) return null
+        val parts = s.split(',')
+        if (parts.size != n) return null
+        return try { FloatArray(n) { parts[it].trim().toFloat() } } catch (_: Exception) { null }
+    }
+
     /** 게임 위에 능력치 창(아이콘 + 숫자)을 보일지 */
     fun statShow(ctx: Context): Boolean = sp(ctx).getBoolean("stat_show", true)
     fun setStatShow(ctx: Context, on: Boolean) = sp(ctx).edit().putBoolean("stat_show", on).apply()

@@ -211,6 +211,7 @@ class OverlayService : Service() {
     private fun removeAllWindows() {
         if (zoneView != null) finishZoneEdit(fast = true, save = false)
         if (editing) { editing = false; hidePanel(fast = true); hideEditBar(fast = true) }
+        removeMark(fast = true)
         hideLoading(fast = true)
         hideNotice()
         removeRemain()
@@ -534,6 +535,10 @@ class OverlayService : Service() {
     private var chipMain: TextView? = null
     /** [보스설정] 바로 아래 작은 글씨 — 지금 모드·배속 (예: 태초 · 2배). 보스가 인식된 뒤에만 보인다 */
     private var chipModeTag: TextView? = null
+    /** v5.7: 보스 이름 아래 지금 배속 ('2배' 초록 · '1배' 흰색) */
+    private var chipSpeedTag: TextView? = null
+    /** v5.7: 보스 이름 + 배속 두 줄 묶음 — [보스설정] 버튼이 흐려져도 이 글자는 또렷하게 */
+    private var chipTagBox: LinearLayout? = null
     /** 처음(한 번도 옮기기 전) 눈에 띄게 깜박이는 효과 */
     private var chipPulse: android.animation.ObjectAnimator? = null
     private var chipMenu: LinearLayout? = null
@@ -543,7 +548,8 @@ class OverlayService : Service() {
     /** 1분 동안 안 쓰면 버튼을 흐리게 해서 게임 중에 덜 거슬리게 한다 */
     private val fadeRunnable = Runnable {
         // 아직 한 번도 옮기지 않아 강조 중이면 흐리게 하지 않는다 (처음 쓰는 사람이 버튼을 찾을 수 있게)
-        if (Prefs.chipMoved(this)) chip?.animate()?.alpha(IDLE_ALPHA)?.setDuration(600)?.start()
+        // v5.7: 버튼만 흐리게 — 아래 보스 이름 · 배속 글자는 또렷하게 둔다
+        if (Prefs.chipMoved(this) && chipPulse == null) chipMain?.animate()?.alpha(IDLE_ALPHA)?.setDuration(600)?.start()
     }
 
     /**
@@ -609,6 +615,20 @@ class OverlayService : Service() {
         if (t.text != txt) t.text = txt
         val vis = if (show) View.VISIBLE else View.GONE
         if (t.visibility != vis) t.visibility = vis
+        // v5.7: 보스 이름 아래 배속 — 배속 자동이면 화면에서 읽은 배속(2배 초록 · 1배 흰색), 고정이면 '고정'
+        chipSpeedTag?.let { sTag ->
+            val locked = Prefs.speedLock(this)
+            val (stxt, scol) = when {
+                !locked && Bus.speed >= 2 -> "2배" to "#FF2ECC71"
+                !locked -> "1배" to "#FFFFFFFF"
+                inv -> "배속 고정" to "#FFD5DBDB"
+                else -> "2배 고정" to "#FF2ECC71"
+            }
+            if (sTag.text != stxt) sTag.text = stxt
+            sTag.setTextColor(Color.parseColor(scol))
+            if (sTag.visibility != vis) sTag.visibility = vis
+        }
+        chipTagBox?.let { if (it.visibility != vis) it.visibility = vis }
         // 보스 인식 뒤 게임 중에는 버튼 글자를 지금 모드('태초모드' / '침공모드')로, 바탕도 모드 색으로 바꾼다.
         // 메뉴를 열었을 때 · 로비로 돌아왔을 때 · 평소에는 '보스설정' (캡처 중엔 '캡처중..', 캡처 직후엔 '저장됨')
         val b = chipMain ?: return
@@ -625,6 +645,7 @@ class OverlayService : Service() {
     private fun wakeChip() {
         chip?.animate()?.cancel()
         chip?.alpha = 1f
+        if (chipPulse == null) { chipMain?.animate()?.cancel(); chipMain?.alpha = 1f }
         main.removeCallbacks(fadeRunnable)
         main.postDelayed(fadeRunnable, IDLE_FADE_MS)
     }
@@ -652,18 +673,42 @@ class OverlayService : Service() {
         mainBtn.minWidth = dp(76)
         box.addView(mainBtn, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-        // 지금 모드·배속 (작은 글씨) — 버튼과 같은 창이라 버튼이 흐려지면 같이 흐려진다
-        val modeTag = TextView(uiCtx).apply {
-            setSingleLine(true)
-            setTextColor(Color.parseColor("#F2FFFFFF"))
-            gravity = Gravity.CENTER
-            setShadowLayer(dp(2).toFloat(), 0f, 0f, Color.BLACK)
-            setPadding(0, dp(1), 0, 0)
+        // 마지막으로 인식된 보스 이름 + 그 아래 지금 배속 (작은 글씨 두 줄) — v5.7: 버튼이 흐려져도 이 글자는 또렷하게.
+        // 버튼과 같은 창이라 버튼을 옮기면 같이 움직인다. 긴 이름은 끝을 '…' 로 줄여 칸을 넘지 않게.
+        val tagBox = LinearLayout(uiCtx).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(4), dp(1), dp(4), dp(2))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(8).toFloat()
+                setColor(Color.parseColor("#66000000"))
+            }
             visibility = View.GONE
         }
-        chipModeTag = modeTag
-        box.addView(modeTag, LinearLayout.LayoutParams(
+        val modeTag = TextView(uiCtx).apply {
+            setSingleLine(true)
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            maxWidth = dp(120)
+            setTextColor(Color.parseColor("#FFFFFFFF"))
+            setTypeface(typeface, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            setShadowLayer(dp(2).toFloat(), 0f, 0f, Color.BLACK)
+            visibility = View.GONE
+        }
+        val speedTag = TextView(uiCtx).apply {
+            setSingleLine(true)
+            setTypeface(typeface, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            setShadowLayer(dp(2).toFloat(), 0f, 0f, Color.BLACK)
+            visibility = View.GONE
+        }
+        chipModeTag = modeTag; chipSpeedTag = speedTag; chipTagBox = tagBox
+        tagBox.addView(modeTag, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        tagBox.addView(speedTag, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        box.addView(tagBox, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).also { it.topMargin = dp(2) })
 
         val menu = LinearLayout(uiCtx).apply {
             orientation = LinearLayout.VERTICAL
@@ -921,6 +966,8 @@ class OverlayService : Service() {
             minWidth = (dp(76) * k).toInt()
         }
         chipModeTag?.textSize = 10f * k
+        chipSpeedTag?.textSize = 11f * k
+        chipModeTag?.maxWidth = (dp(120) * k).toInt()
         for (b in chipMenuBtns) {
             b.textSize = 13f * k
             b.setPadding((dp(10) * k).toInt(), (dp(8) * k).toInt(), (dp(10) * k).toInt(), (dp(8) * k).toInt())
@@ -1246,6 +1293,24 @@ class OverlayService : Service() {
         box.addView(check("태초 80R 확정 안내 (60R 보스 5초 후 화면·음성)", { Prefs.normal80Enabled(this) }) {
             Prefs.setNormal80Enabled(this, it)
         })
+        // v5.7: 게임 배속 버튼 둘레 1X/2X 표시 (배속 자동일 때) + 자리 자동
+        val markRow = LinearLayout(uiCtx).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        markRow.addView(check("배속 표시 1X·2X (배속 자동일 때)", { Prefs.speedMarkOn(this) }) { Prefs.setSpeedMarkOn(this, it) },
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        markRow.addView(TextView(uiCtx).apply {
+            text = "자리 자동"
+            setTextColor(Color.WHITE); textSize = 11f
+            gravity = Gravity.CENTER
+            setPadding(dp(8), dp(4), dp(8), dp(4))
+            background = GradientDrawable().apply { cornerRadius = dp(8).toFloat(); setColor(Color.parseColor("#FF34495E")) }
+            setOnClickListener {
+                Prefs.setSpeedMarkPos(this@OverlayService, null, markLandscape())
+                Prefs.setSpeedMarkScale(this@OverlayService, 1f)
+                render()
+                Toast.makeText(this@OverlayService, "1X·2X 표시를 게임 배속 버튼 자리 · 처음 크기로 되돌렸습니다", Toast.LENGTH_SHORT).show()
+            }
+        })
+        box.addView(markRow)
         // v5.3: 능력치 창 보이기 · 능력치별 음성 사용
         box.addView(check("능력치 화면 보이기 (방깍·공증·공속·마법회복)", { Prefs.statShow(this) }) {
             Prefs.setStatShow(this, it)
@@ -1434,6 +1499,7 @@ class OverlayService : Service() {
         again(zoneView, zoneLp)
         again(remain, remainLp)
         again(statView, statLp)
+        again(mark, markLp)
         again(panel, panelLp)
         again(strip, stripLp)
         again(chip, chipLp)
@@ -1843,6 +1909,7 @@ class OverlayService : Service() {
         syncStripToGameArea()
         syncRemain()
         syncStat()
+        syncMark()
         val v = strip ?: return
         val lp = stripLp ?: return
         // [음성만] 이면 보스 사진을 숨긴다 (위치조절 중에는 예시를 보여 준다)
@@ -2297,6 +2364,168 @@ class OverlayService : Service() {
         }
     }
 
+    // ── v5.7: 게임 배속 버튼 둘레 1X / 2X 표시 ─────────────────────────────
+    //   • 배속 자동일 때만. 첫 보스가 인식되면 나타나고 10초 뒤 부드럽게 사라진다 (창은 남아 있음, 손가락은 통과).
+    //   • 배속이 바뀌면(게임 버튼을 누르면) 다시 10초 나타난다 — 누른 것은 화면에서 버튼 색·그림자로 알아챈다.
+    //   • 가운데는 비워 둔다: 게임 버튼을 덮으면 화면에서 배속을 못 읽는다.
+    //   • 위치조절 중에는 계속 보이고, 끌면 이동 · 오른쪽 아래 점을 끌면 크기. [세부설정 → 자리 자동] 으로 되돌림.
+    private var mark: SpeedMarkView? = null
+    private var markLp: WindowManager.LayoutParams? = null
+    /** 이번 판에 첫 보스 뒤 한 번 보여 줬는지 */
+    private var markGameSeen = false
+    private var markLastSpeed = 0
+    /** 위치조절 때문에 계속 보이는 중인지 */
+    private var markHeld = false
+    private val markHideRunnable = Runnable {
+        mark?.let { it.animate().cancel(); it.animate().alpha(0f).setDuration(MARK_FADE_MS).start() }
+    }
+
+    private fun markLandscape(): Boolean { val (sw, sh) = realSize(); return sw > sh }
+
+    private fun markFlags(): Int = (if (editing) editFlags else normalFlags) or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+
+    private fun markWinAlpha(): Float = if (editing || useA11yWin) 1f else 0.8f
+
+    /** 게임 배속 버튼 자리 (화면 px): [가운데 x, 가운데 y, 버튼 반지름] — 손으로 옮겼으면 그 자리 */
+    private fun markGeometry(): FloatArray {
+        val (sw, sh) = realSize()
+        val land = sw > sh
+        val b = Prefs.speedBtnAuto(this, land) ?: defaultSpeedBtn(land)
+        var cx = b[0] * sw; var cy = b[1] * sh
+        val r = (b[2] * sw).coerceAtLeast(dp(10).toFloat())
+        Prefs.speedMarkPos(this, land)?.let { cx = it[0] * sw; cy = it[1] * sh }
+        return floatArrayOf(cx, cy, r)
+    }
+
+    /** 아직 화면에서 못 찾았을 때: 뮤뮤 1080×1920 영상에서 잰 자리 (게임 화면 가로 861 · 세로 1527 · 반지름 45) */
+    private fun defaultSpeedBtn(land: Boolean): FloatArray {
+        val ga = Bus.gameArea
+        val x0 = if (land && ga != null) ga[0] else 0f
+        val x1 = if (land && ga != null) ga[1] else 1f
+        val gw = x1 - x0
+        return floatArrayOf(x0 + gw * 861f / 1080f, 1527f / 1920f, gw * 45f / 1080f)
+    }
+
+    private fun syncMark() {
+        val inGame = Bus.running && !Bus.paused && Bus.activated.isNotEmpty() && !Bus.lobby && !Prefs.speedLock(this)
+        // 위치조절 중에는 배속 고정이어도 자리를 맞출 수 있게 보여 준다
+        val want = Prefs.speedMarkOn(this) && !Bus.zoneEditing && !Bus.cropVisible && (editing || inGame)
+        if (Bus.activated.isEmpty() && !editing) markGameSeen = false
+        if (!want) { removeMark(fast = false); return }
+        var created = false
+        if (mark == null) { buildMark(); created = true }
+        val v = mark ?: return
+        layoutMark()
+        v.speed = Bus.speed
+        v.editing = editing
+        applyMarkTouchMode()
+        when {
+            editing -> showMark(hold = true)
+            markHeld -> { markHeld = false; main.removeCallbacks(markHideRunnable); main.postDelayed(markHideRunnable, MARK_AFTER_EDIT_MS) }
+            !markGameSeen -> { markGameSeen = true; markLastSpeed = Bus.speed; showMark() }
+            Bus.speed != markLastSpeed -> { markLastSpeed = Bus.speed; showMark() }
+        }
+        if (created) restack()
+    }
+
+    /** 보이게 하고, hold 가 아니면 10초 뒤 부드럽게 사라지게 한다 */
+    private fun showMark(hold: Boolean = false) {
+        val v = mark ?: return
+        main.removeCallbacks(markHideRunnable)
+        if (v.alpha < 1f) { v.animate().cancel(); v.animate().alpha(1f).setDuration(POPUP_FADE_IN_MS).start() }
+        markHeld = hold
+        if (!hold) main.postDelayed(markHideRunnable, MARK_SHOW_MS)
+    }
+
+    private fun applyMarkTouchMode() {
+        val lp = markLp ?: return
+        val f = markFlags(); val a = markWinAlpha()
+        if (lp.flags == f && lp.alpha == a) return
+        lp.flags = f; lp.alpha = a
+        try { wm?.updateViewLayout(mark, lp) } catch (_: Exception) {}
+    }
+
+    /** 창 크기·자리를 지금 값에 맞춘다 (창 가운데 = 게임 버튼 가운데) */
+    private fun layoutMark() {
+        val v = mark ?: return
+        val lp = markLp ?: return
+        val g = markGeometry()
+        val sc = Prefs.speedMarkScale(this)
+        v.btnR = g[2]; v.markScale = sc
+        val side = SpeedMarkView.sideFor(g[2], sc, resources.displayMetrics.density)
+        val x = (g[0] - side / 2f).roundToInt(); val y = (g[1] - side / 2f).roundToInt()
+        if (lp.width == side && lp.height == side && lp.x == x && lp.y == y) return
+        lp.width = side; lp.height = side; lp.x = x; lp.y = y
+        try { wm?.updateViewLayout(v, lp) } catch (_: Exception) {}
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun buildMark() {
+        val v = SpeedMarkView(uiCtx).apply { alpha = 0f }
+        val g = markGeometry()
+        val sc = Prefs.speedMarkScale(this)
+        v.btnR = g[2]; v.markScale = sc; v.speed = Bus.speed
+        val side = SpeedMarkView.sideFor(g[2], sc, resources.displayMetrics.density)
+        val lp = WindowManager.LayoutParams(side, side, overlayType(), markFlags(), PixelFormat.TRANSLUCENT).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = (g[0] - side / 2f).roundToInt(); y = (g[1] - side / 2f).roundToInt()
+            alpha = markWinAlpha()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P)
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        }
+        // 위치조절 중에만: 끌면 이동, 오른쪽 아래 점을 끌면 크기 (굵기·이름표가 커지고 작아짐)
+        var resizing = false
+        var sx = 0f; var sy = 0f
+        var cx0 = 0f; var cy0 = 0f; var sc0 = 1f
+        v.setOnTouchListener { _, ev ->
+            if (!editing) return@setOnTouchListener false
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    resizing = v.hitHandle(ev.x, ev.y)
+                    sx = ev.rawX; sy = ev.rawY
+                    val gg = markGeometry(); cx0 = gg[0]; cy0 = gg[1]
+                    sc0 = Prefs.speedMarkScale(this)
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = ev.rawX - sx; val dy = ev.rawY - sy
+                    val (sw, sh) = realSize()
+                    if (resizing) {
+                        val r = max(1f, markGeometry()[2])
+                        val ns = (sc0 + (dx + dy) / 2f / (r * 1.2f)).coerceIn(0.6f, 2.5f)
+                        Prefs.setSpeedMarkScale(this, ns)
+                    } else {
+                        val nx = (cx0 + dx).coerceIn(0f, sw.toFloat()); val ny = (cy0 + dy).coerceIn(0f, sh.toFloat())
+                        Prefs.setSpeedMarkPos(this, floatArrayOf(nx / sw, ny / sh), sw > sh)
+                    }
+                    layoutMark()
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { resizing = false; true }
+                else -> false
+            }
+        }
+        try {
+            wm?.addView(v, lp)
+            mark = v; markLp = lp
+        } catch (e: Exception) {
+            Bus.log("⚠️ 1X·2X 표시를 띄우지 못했습니다: ${e.javaClass.simpleName}")
+        }
+    }
+
+    /** 1X/2X 표시를 뗀다 — 평소에는 부드럽게, fast 면 바로 */
+    private fun removeMark(fast: Boolean) {
+        main.removeCallbacks(markHideRunnable)
+        val v = mark ?: return
+        val lp = markLp
+        mark = null; markLp = null; markHeld = false
+        if (fast || v.alpha <= 0.01f) {
+            v.animate().cancel()
+            try { wm?.removeView(v) } catch (_: Exception) {}
+        } else fadeRemove(v, lp)
+    }
+
     private fun removeStat() {
         main.removeCallbacks(statTick); stTickPosted = false
         statView?.let { it.animate().cancel(); try { wm?.removeView(it) } catch (_: Exception) {} }
@@ -2363,6 +2592,7 @@ class OverlayService : Service() {
         Bus.zoneEditing = false
         hidePanel(fast = true)
         hideEditBar(fast = true)
+        removeMark(fast = true)
         try { if (remain != null) wm?.removeView(remain) } catch (_: Exception) {}
         try { if (statView != null) wm?.removeView(statView) } catch (_: Exception) {}
         statView = null
@@ -2376,6 +2606,10 @@ class OverlayService : Service() {
         /** v5.6: 팝업·설정창이 사라지는 시간 (부드럽게 흐려짐) / 나타나는 시간 */
         private const val POPUP_FADE_MS = 260L
         private const val POPUP_FADE_IN_MS = 160L
+        /** v5.7: 1X/2X 표시가 보이는 시간 · 사라지는 시간 · 위치조절을 끝낸 뒤 사라지기까지 */
+        private const val MARK_SHOW_MS = 10_000L
+        private const val MARK_FADE_MS = 700L
+        private const val MARK_AFTER_EDIT_MS = 2_000L
 
         /** 이 시간 동안 안 쓰면 [보스설정] 버튼을 흐리게 한다 */
         private const val IDLE_FADE_MS = 60_000L

@@ -101,6 +101,9 @@ object Bus {
     /** 지금 게임 배속 (1 또는 2) — [보스설정] 아래 작은 글씨에 쓴다 (v4.4) */
     @Volatile var speed: Int = 2
 
+    /** 화면에서 찾은 게임 배속 버튼 자리 [가운데 x, 가운데 y, 반지름] (화면 비율, 반지름은 가로 비율) — v5.7 1X/2X 표시용 */
+    @Volatile var speedBtn: FloatArray? = null
+
     var onLog: ((String) -> Unit)? = null
 
     /** 게임 창이 있는 화면 번호와 앱 이름 (뮤뮤 탭 대응) */

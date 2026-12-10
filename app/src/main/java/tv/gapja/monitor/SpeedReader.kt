@@ -28,6 +28,10 @@ import kotlin.math.roundToInt
  *   ② 자리를 고정한 뒤에는 그 자리 둘레 원 안의 색만 본다:
  *      초록(색 진함) 이 충분히 있으면 2배속 / 초록이 없고 ▶ x2 모양 + 어두운 원이면 1배속 / 둘 다 아니면 '모름'.
  *   ③ 룰렛·카드·창이 버튼을 가리면 '모름' — 부르는 쪽이 마지막으로 확인한 배속을 그대로 쓴다.
+ *   ④ (v5.7) 누른 뒤 도는 시계 방향 그림자(12시부터 시계 방향으로 5초 동안 걷힘)의 각도로 '언제 눌렀는지' 를 잰다.
+ *      원 둘레 띠를 10° 씩 36칸으로 나눠 밝은 칸(걷힌 곳)이 몇 칸인지 보면 → 누른 지 (칸 수 / 36) × 5초.
+ *      1·2배속 영상 30장/초로 재 보니 실제 누른 시각과 ±0.2초 안. 부르는 쪽은 이 시각부터 새 배속으로 경보 시간을 다시 계산한다.
+ *   ⑤ (v5.7) 자리를 고정한 뒤에는 그 둘레만 잘라(roiRect) 0.25초마다 빨리 읽을 수 있다 (readRoi).
  *   오래(약 1분) 버튼 모양이 안 보이면 자리를 다시 찾는다 (회전·창 크기 변경 등).
  *
  * 기준 크기는 뮤뮤 1080×1920 (게임 화면 가로 1080). 다른 크기면 scale = 게임 화면 가로 / 1080 으로 맞추고,
@@ -57,6 +61,12 @@ class SpeedReader private constructor(
     var lastGreen = 0.0
         private set
     var lastDark = 0.0
+        private set
+    /** 누른 뒤 도는 그림자가 걷힌 비율 0~1 (그림자가 없으면 -1) — 누른 지 = 이 값 × SWEEP_MS */
+    var lastSweepFrac = -1.0
+        private set
+    /** 마지막 판정에 쓴 크기 (게임 화면 가로 / 1080 × 버튼 배율) — 버튼 바깥 반지름 = BTN_R × 이 값 */
+    var lastScale = 0.0
         private set
 
     private var rr = 0
@@ -105,6 +115,41 @@ class SpeedReader private constructor(
             if (r == 0 && lastShape < LOST_SHAPE) {
                 if (++missCount >= UNLOCK_AFTER) resetSearch()
             } else missCount = 0
+            r
+        } catch (_: Throwable) { 0 }
+    }
+
+    /**
+     * 고정한 자리 둘레만 읽을 때 잘라 올 네모 (띠 안 좌표). 아직 자리를 못 찾았으면 null.
+     * @param scale 게임 화면 가로 / 1080
+     */
+    fun roiRect(scale: Double): Rect? {
+        val rect = lockedRect ?: return null
+        val f = lockedFactor ?: return null
+        val sc = scale * f
+        val m = (max(DISK_R, SWEEP_R1) * sc).roundToInt() + max(8, (10 * sc).roundToInt())
+        val cx = rect.x + rect.width / 2
+        val cy = rect.y + rect.height / 2
+        val half = max(m, max(rect.width, rect.height) / 2 + max(4, (6 * sc).roundToInt()) + 2)
+        return Rect(cx - half, cy - half, half * 2, half * 2)
+    }
+
+    /**
+     * 고정한 자리 둘레만 잘라 온 그림(roi)으로 빨리 읽는다 (v5.7).
+     * @param offX roi 의 왼쪽 위가 띠 안에서 어디인지 (띠 좌표)
+     */
+    fun readRoi(roi: Mat, offX: Int, offY: Int, scale: Double): Int {
+        val rect = lockedRect ?: return 0
+        val f = lockedFactor ?: return 0
+        if (roi.empty()) return 0
+        return try {
+            lastCenterX = -1; lastCenterY = -1
+            val r = judge(roi, Rect(rect.x - offX, rect.y - offY, rect.width, rect.height), scale * f)
+            if (r == 0 && lastShape < LOST_SHAPE) {
+                if (++missCount >= UNLOCK_AFTER * 4) resetSearch()   // 0.25초마다 읽으니 4배
+            } else missCount = 0
+            // 기록용 가운데 자리는 띠 좌표로 돌려 둔다
+            if (lastCenterX >= 0) { lastCenterX += offX; lastCenterY += offY }
             r
         } catch (_: Throwable) { 0 }
     }
@@ -190,6 +235,7 @@ class SpeedReader private constructor(
      *   • 그 밖 → 모름 (보스 등장 때 화면 전체가 어두워지면 ▶ x2 가 안 보여서 '모름' → 마지막 배속 유지)
      */
     private fun judge(rgb: Mat, rect: Rect, sc: Double): Int {
+        lastSweepFrac = -1.0
         prepare(sc)
         val ft = fullTpl ?: return 0
         val cx = rect.x + rect.width / 2
@@ -221,17 +267,73 @@ class SpeedReader private constructor(
             Core.bitwise_and(dark, disk, tmp)
             lastDark = Core.countNonZero(tmp).toDouble() / area
             lastCenterX = cx; lastCenterY = cy
-            return when {
+            lastScale = sc
+            val res = when {
                 lastGreen >= GREEN_ON -> 2
                 lastGreen < GREEN_OFF && lastShape >= SHAPE_1X && lastDark >= DARK_1X -> 1
                 // 1배속으로 바꾼 직후: 시계 방향 그림자가 회색 버튼을 덮고 ▶ x2 가 조금씩 드러난다
                 lastGreen < GREEN_OFF_SWEEP && lastShape >= SHAPE_SWEEP && lastDark >= DARK_SWEEP -> 1
                 else -> 0
             }
+            lastSweepFrac = if (res != 0) sweepFraction(hsv, cx - sx, cy - sy, sc, res) else -1.0
+            return res
         } finally {
             roi.release(); hsv.release(); bright.release(); green.release(); dark.release()
             disk.release(); tmp.release(); res.release()
         }
+    }
+
+    /**
+     * 누른 뒤 도는 그림자가 얼마나 걷혔는지 (0~1, 그림자가 없으면 -1) — v5.7.
+     * 원 둘레 띠(반지름 SWEEP_R0~SWEEP_R1)를 12시부터 시계 방향으로 36칸 나눠 칸마다 밝기(V) 평균을 내고,
+     * '앞쪽 k 칸은 밝고 뒤쪽은 어두운' 갈림이 뚜렷하면 k / 36. 판정(state)이 1배속인데 띠 전체가 아주 어두우면 막 누른 것 → 0.
+     */
+    private fun sweepFraction(hsv: Mat, cx: Int, cy: Int, sc: Double, state: Int): Double {
+        val r0 = SWEEP_R0 * sc; val r1 = SWEEP_R1 * sc
+        val x0 = max(0, (cx - r1).toInt()); val x1 = min(hsv.cols() - 1, (cx + r1).toInt() + 1)
+        val y0 = max(0, (cy - r1).toInt()); val y1 = min(hsv.rows() - 1, (cy + r1).toInt() + 1)
+        val w = x1 - x0 + 1; val h = y1 - y0 + 1
+        if (w < 8 || h < 8) return -1.0
+        val sub = Mat(hsv, Rect(x0, y0, w, h)).clone()
+        val buf = ByteArray(w * h * 3)
+        try { sub.get(0, 0, buf) } finally { sub.release() }
+        val nb = SWEEP_BINS
+        val sum = DoubleArray(nb); val cnt = IntArray(nb)
+        val r0s = r0 * r0; val r1s = r1 * r1
+        for (yy in 0 until h) {
+            val dy = (y0 + yy - cy).toDouble()
+            for (xx in 0 until w) {
+                val dx = (x0 + xx - cx).toDouble()
+                val d2 = dx * dx + dy * dy
+                if (d2 < r0s || d2 >= r1s) continue
+                var a = Math.toDegrees(kotlin.math.atan2(dx, -dy))
+                if (a < 0) a += 360.0
+                val b = ((a * nb / 360.0).toInt()).coerceIn(0, nb - 1)
+                sum[b] += (buf[(yy * w + xx) * 3 + 2].toInt() and 0xFF).toDouble()
+                cnt[b]++
+            }
+        }
+        val m = DoubleArray(nb)
+        for (i in 0 until nb) { if (cnt[i] == 0) return -1.0; m[i] = sum[i] / cnt[i] }
+        var bestK = -1; var bestC = 0.0
+        val cs = DoubleArray(nb)
+        var acc = 0.0
+        for (i in 0 until nb) { acc += m[i]; cs[i] = acc }
+        val tot = acc
+        for (k in 1 until nb) {
+            val a = cs[k - 1] / k
+            val b = (tot - cs[k - 1]) / (nb - k)
+            if (a - b < SWEEP_CONTRAST || a < SWEEP_RATIO * b) continue
+            val mid = (a + b) / 2
+            var up = 0; var down = 0
+            for (i in 0 until k) if (m[i] > mid) up++
+            for (i in k until nb) if (m[i] < mid) down++
+            if (up < 0.8 * k || down < 0.8 * (nb - k)) continue
+            if (a - b > bestC) { bestC = a - b; bestK = k }
+        }
+        if (bestK > 0) return bestK.toDouble() / nb
+        if (state == 1 && lastShape >= SHAPE_SWEEP && lastDark >= DARK_SWEEP && m.max() < SWEEP_ALL_DARK) return 0.0
+        return -1.0
     }
 
     fun release() {
@@ -244,6 +346,19 @@ class SpeedReader private constructor(
         const val SEARCH_LEFT = 0.45
         /** 판정에 쓰는 원 반지름 (기준 크기 px — 버튼 테두리 바깥 반지름 약 45) */
         const val DISK_R = 40.0
+        /** 버튼 바깥 반지름 (기준 크기 px) — 게임 위 1X/2X 표시를 이 바깥에 그린다 */
+        const val BTN_R = 45.0
+        /** 누른 뒤 그림자가 다 걷히는 시간 (영상으로 잼: 5.0초 — 이 동안은 다시 못 누름) */
+        const val SWEEP_MS = 5000L
+        /** 그림자 각도를 재는 둘레 띠 (기준 크기 px) — ▶ x2 글자는 피하고 테두리 안쪽 */
+        const val SWEEP_R0 = 30.0
+        const val SWEEP_R1 = 42.0
+        const val SWEEP_BINS = 36
+        /** 걷힌 곳과 덮인 곳의 밝기 차이 · 비율 기준 */
+        private const val SWEEP_CONTRAST = 15.0
+        private const val SWEEP_RATIO = 1.6
+        /** 띠 전체가 이보다 어두우면 (1배속 판정일 때) 막 누른 것 */
+        private const val SWEEP_ALL_DARK = 40.0
         /** ▶ x2 글자: 밝고(V≥100) 색이 옅은(S≤60) 곳 — 2배속은 하양, 1배속은 회색이라 둘 다 잡힌다 */
         private val ICON_LO = Scalar(0.0, 0.0, 100.0)
         private val ICON_HI = Scalar(180.0, 60.0, 255.0)

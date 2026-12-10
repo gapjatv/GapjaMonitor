@@ -33,6 +33,7 @@ import tv.gapja.monitor.core.MatchOutcome
 import tv.gapja.monitor.core.Matcher
 import tv.gapja.monitor.core.Predictor
 import tv.gapja.monitor.core.SeqStore
+import tv.gapja.monitor.core.SpeedTiming
 import tv.gapja.monitor.core.StatTiers
 import tv.gapja.monitor.core.StatTracker
 import java.io.File
@@ -119,11 +120,25 @@ class CaptureService : Service() {
     private var speedLockLogged: Double? = null
     /** 마지막으로 화면에서 확인한 배속 — 새 판이 시작될 때 이것부터 쓴다 (아직 모르면 2 = 알림이 늦지 않게) */
     private var lastAutoSpeed = 2
+    /** v5.7: 배속이 '언제' 바뀌었는지 (누른 뒤 도는 그림자 각도로 추정) → 그때부터 경보 시간을 다시 계산 */
+    private val speedTiming = SpeedTiming(SpeedReader.SWEEP_MS)
+    /** v5.7: 배속 버튼 자리를 찾은 뒤 그 둘레만 자주 읽는다 */
+    private var speedRoi: Mat? = null
+    private var speedRoiOffX = 0
+    private var speedRoiOffY = 0
+    private var speedFastAt = 0L
+    /** 띠의 왼쪽(게임 화면 왼쪽)과 화면 한 장의 가로 크기 — 게임 위 1X/2X 표시 자리 계산용 */
+    private var statBandX0 = 0
+    private var statFrameW = 0
+    /** 게임 위 1X/2X 표시 자리를 마지막으로 알린 값 */
+    private var speedBtnSent: FloatArray? = null
 
     // ── 위험 경보 타이머 (PC schedule_warning) ──
     private class Warn(val boss: String, val mode: GameMode, val base: Double, val gen: Int) {
         var progress = 0.0
         var lastT = SystemClock.elapsedRealtime()
+        /** 타이머를 건 시각 — 배속이 바뀐 시각을 거슬러 고칠 때 이보다 앞으로는 안 간다 (v5.7) */
+        val startT = lastT
     }
     private val warns = ArrayList<Warn>()
     /** 판이 바뀔 때마다 올라간다 — 이전 판 경보가 새 판에 울리지 않게 */
@@ -190,7 +205,7 @@ class CaptureService : Service() {
             ACTION_UNDO -> handlerOn().post { undoLast() }
             ACTION_PAUSE -> handlerOn().post {
                 paused = true; Bus.paused = true
-                warns.clear()
+                synchronized(warns) { warns.clear() }
                 Bus.log("⏸ [일시정지] 화면 공유는 유지한 채 인식을 멈췄습니다. [재개] 로 바로 다시 시작합니다.")
                 updateNotification("일시정지 · ${session.mode.label}")
                 Bus.onState(session, seq)
@@ -295,6 +310,7 @@ class CaptureService : Service() {
         OverlayService.start(this)
         currentSpeed = if (Prefs.speedLock(this)) 2 else lastAutoSpeed
         speedCand = 0; speedCandN = 0
+        speedTiming.reset(currentSpeed)
         Bus.speed = currentSpeed
         lobbyNextCheck = 0L; lobbyQuietUntil = 0L; inLobby = false
         lastNoticeLobby = null
@@ -985,13 +1001,40 @@ class CaptureService : Service() {
         }
     }
 
-    /** 배속을 바꾸고 알린다 (경보 타이머는 다음 틱부터 새 배속으로 흐른다) */
+    /** 배속을 바꾸고 알린다 (등록 사진으로 찾았을 때 — 지금부터 새 배속) */
     private fun applySpeed(newSpeed: Int, how: String) {
-        currentSpeed = newSpeed
+        synchronized(warns) { currentSpeed = newSpeed }
+        speedTiming.force(newSpeed, SystemClock.elapsedRealtime())
         lastAutoSpeed = newSpeed
         Bus.speed = newSpeed
         Bus.settingsChanged()
         Bus.log(if (newSpeed == 2) "⏩ [게임 속도 감지] 2배속 ($how)" else "▶️ [게임 속도 감지] 1배속 ($how)")
+    }
+
+    /**
+     * 배속을 바꾸고, 실제로 바뀐 시각(ch.at)부터 새 배속으로 흘렀던 것처럼 경보 타이머를 고친다 (v5.7).
+     *   예) 2배속 → 1배속을 0.3초 늦게 알았으면, 그 0.3초 동안 2배로 흐른 만큼(0.3초)을 빼 준다.
+     *   예) 1배속 → 2배속이면 늦게 안 만큼을 더해 준다 (이미 시간이 지났으면 다음 틱에 바로 경보).
+     */
+    private fun applySpeedAt(ch: SpeedTiming.Change, how: String) {
+        val now = SystemClock.elapsedRealtime()
+        var fixed = 0
+        var maxFix = 0.0
+        synchronized(warns) {
+            if (!Prefs.speedLock(this)) {
+                for (w in warns) {
+                    val add = SpeedTiming.correction(ch, w.startT, w.lastT)
+                    if (add != 0.0) { w.progress += add; fixed++; if (kotlin.math.abs(add) > kotlin.math.abs(maxFix)) maxFix = add }
+                }
+            }
+            currentSpeed = ch.speed
+        }
+        lastAutoSpeed = ch.speed
+        Bus.speed = ch.speed
+        Bus.settingsChanged()
+        val late = if (ch.at > 0L) " · 실제로 바뀐 때 ${"%.1f".format((now - ch.at) / 1000.0)}초 전" else " · 판 처음부터"
+        val fix = if (fixed > 0) " · 경보 타이머 ${fixed}개를 ${if (maxFix > 0) "+" else ""}${"%.1f".format(maxFix)}초 보정" else ""
+        Bus.log((if (ch.speed == 2) "⏩ [게임 속도 감지] 2배속 ($how" else "▶️ [게임 속도 감지] 1배속 ($how") + late + fix + ")")
     }
 
     /**
@@ -1017,11 +1060,42 @@ class CaptureService : Service() {
                 Bus.log("⏩ [배속] 배속 버튼(▶x2)을 찾았습니다 — 화면 세로 약 ${frac}% 자리 · 버튼 색(초록=2배속, 회색=1배속)으로 자동으로 읽습니다")
             }
         }
+        onSpeedRead(got, reader)
+    }
+
+    /** v5.7: 버튼 둘레만 잘라 온 그림으로 빨리 읽는다 (0.25초마다) */
+    private fun readSpeedRoi(roi: Mat) {
+        val reader = speedReader ?: return
+        val got = reader.readRoi(roi, speedRoiOffX, speedRoiOffY, statBandScale)
+        onSpeedRead(got, reader)
+    }
+
+    /** 읽은 결과로 배속을 정하고(바뀐 시각까지 추정), 게임 위 1X/2X 표시 자리를 알린다 */
+    private fun onSpeedRead(got: Int, reader: SpeedReader) {
         if (got == 0) return
         speedSeenAt = System.currentTimeMillis()
-        if (got == speedCand) speedCandN++ else { speedCand = got; speedCandN = 1 }
-        if (speedCandN >= 2 && got != currentSpeed) applySpeed(got, if (got == 2) "버튼 초록" else "버튼 회색")
-        else if (speedCandN >= 2) lastAutoSpeed = got
+        publishSpeedButton(reader)
+        // 지금 배속과 같으면 '확인' 만 (speedTiming 이 마지막으로 본 시각을 기억)
+        if (speedTiming.current != currentSpeed) speedTiming.force(currentSpeed, SystemClock.elapsedRealtime())
+        val ch = speedTiming.feed(got, reader.lastSweepFrac, SystemClock.elapsedRealtime())
+        if (ch == null) { if (got == currentSpeed) lastAutoSpeed = got; return }
+        applySpeedAt(ch, (if (ch.speed == 2) "버튼 초록" else "버튼 회색") + if (ch.bySweep) " · 누른 그림자로 시각 계산" else "")
+    }
+
+    /** 게임 배속 버튼의 자리(화면 비율)를 오버레이에 알린다 — 그 둘레에 1X/2X 표시를 그린다 (v5.7) */
+    private fun publishSpeedButton(reader: SpeedReader) {
+        if (reader.lastCenterX < 0 || statFrameW <= 0 || statFrameH <= 0 || reader.lastScale <= 0.0) return
+        val cx = (statBandX0 + reader.lastCenterX).toFloat() / statFrameW
+        val cy = (statBandY0 + reader.lastCenterY).toFloat() / statFrameH
+        val r = (SpeedReader.BTN_R * reader.lastScale).toFloat() / statFrameW
+        val old = speedBtnSent
+        if (old != null && kotlin.math.abs(old[0] - cx) < 0.004f && kotlin.math.abs(old[1] - cy) < 0.003f &&
+            kotlin.math.abs(old[2] - r) < 0.003f) return
+        val v = floatArrayOf(cx, cy, r)
+        speedBtnSent = v
+        Bus.speedBtn = v
+        Prefs.setSpeedBtnAuto(this, v, statFrameW > statFrameH)
+        Bus.settingsChanged()
     }
 
     /**
@@ -1455,8 +1529,10 @@ class CaptureService : Service() {
         } else base / max(1, currentSpeed)
         Bus.log("⏳ [$name] (${mode.label}) 위험 경보 타이머 — 목표 ${base.toInt()}초 / " +
                 "${if (locked) PcDefaults.speedLabel(mode, true) else "배속 자동 · 지금 ${currentSpeed}배속"} → 약 ${expect.toInt()}초 뒤 알림")
-        warns.removeAll { it.boss == name }
-        warns.add(Warn(name, mode, base, gameGen))
+        synchronized(warns) {
+            warns.removeAll { it.boss == name }
+            warns.add(Warn(name, mode, base, gameGen))
+        }
         if (!warnTickerPosted) {
             warnTickerPosted = true
             handlerOn().postDelayed(warnTicker, WARN_TICK_MS)
@@ -1468,6 +1544,7 @@ class CaptureService : Service() {
             warnTickerPosted = false
             val now = SystemClock.elapsedRealtime()
             val locked = Prefs.speedLock(this@CaptureService)
+            synchronized(warns) {
             val iter = warns.iterator()
             while (iter.hasNext()) {
                 val w = iter.next()
@@ -1493,6 +1570,7 @@ class CaptureService : Service() {
                             (what ?: "(경보음·경보 멘트가 없어 소리 없이 넘어갑니다)"))
                 }
             }
+            }
             if (warns.isNotEmpty() && running) {
                 warnTickerPosted = true
                 handlerOn().postDelayed(this, WARN_TICK_MS)
@@ -1506,13 +1584,23 @@ class CaptureService : Service() {
     private fun grabStatBand(buffer: java.nio.ByteBuffer, w: Int, h: Int, rowStride: Int) {
         statBand?.let { try { it.release() } catch (_: Exception) {} }
         statBand = null
+        speedRoi?.let { try { it.release() } catch (_: Exception) {} }
+        speedRoi = null
         val now = System.currentTimeMillis()
-        if (now < statNextAt) return
-        statNextAt = now + STAT_READ_MS
         // v5.6: 배속 자동 인식(배속 고정 끔)도 이 띠에서 배속 버튼을 읽는다
         val wantStat = Prefs.statEnabled(this)
         val wantSpeed = !Prefs.speedLock(this)
         if ((!wantStat && !wantSpeed) || inLobby || Bus.cropVisible || Bus.zoneEditing) return
+        if (now < statNextAt) {
+            // v5.7: 배속 버튼 자리를 찾았으면 그 둘레만 0.25초마다 읽는다 (누른 것을 빨리 알아채려고)
+            if (wantSpeed && now >= speedFastAt) {
+                speedFastAt = now + SPEED_FAST_MS
+                grabSpeedRoi(buffer, w, h, rowStride)
+            }
+            return
+        }
+        statNextAt = now + STAT_READ_MS
+        speedFastAt = now + SPEED_FAST_MS
         try {
             // 세로 게임 화면의 가로 범위 — 가로 화면이면 그 안의 세로 게임 화면(양옆 검은 띠 안쪽)
             var gx0 = 0; var gx1 = w
@@ -1527,6 +1615,7 @@ class CaptureService : Service() {
             statBand = StatReader.bandFromRgba(buffer, w, h, rowStride, gx0, gx1, y0, y1)
             statBandScale = gw / StatReader.REF_W
             statBandY0 = y0; statFrameH = h
+            statBandX0 = gx0; statFrameW = w
             val key = w.toLong() * 100000L + h + gx0.toLong() * 10_000_000_000L
             if (key != statFrameKey) { statFrameKey = key; statReader?.resetSearch(); statLockLogged = null; speedReader?.resetSearch(); speedLockLogged = null }
         } catch (e: Throwable) {
@@ -1535,8 +1624,30 @@ class CaptureService : Service() {
         }
     }
 
+    /** v5.7: 배속 버튼 둘레만 잘라 둔다 (띠를 자를 때와 같은 화면 크기일 때만) */
+    private fun grabSpeedRoi(buffer: java.nio.ByteBuffer, w: Int, h: Int, rowStride: Int) {
+        val reader = speedReader ?: return
+        if (w != statFrameW || h != statFrameH) return
+        val rr = reader.roiRect(statBandScale) ?: return
+        try {
+            val fx0 = max(0, statBandX0 + rr.x); val fy0 = max(0, statBandY0 + rr.y)
+            val fx1 = min(w, statBandX0 + rr.x + rr.width); val fy1 = min(h, statBandY0 + rr.y + rr.height)
+            if (fx1 - fx0 < 16 || fy1 - fy0 < 16) return
+            speedRoi = StatReader.bandFromRgba(buffer, w, h, rowStride, fx0, fx1, fy0, fy1)
+            speedRoiOffX = fx0 - statBandX0; speedRoiOffY = fy0 - statBandY0
+        } catch (e: Throwable) {
+            speedRoi = null
+            Log.w(TAG, "배속 버튼 둘레 자르기 실패", e)
+        }
+    }
+
     /** 잘라 둔 띠로 능력치(켜져 있으면)와 배속 버튼(배속 자동 인식이면)을 읽는다 */
     private fun processStats(now: Long) {
+        speedRoi?.let { roi ->
+            speedRoi = null
+            try { if (!Prefs.speedLock(this)) readSpeedRoi(roi) } catch (e: Throwable) { Log.w(TAG, "배속 버튼 읽기 실패", e) }
+            finally { try { roi.release() } catch (_: Exception) {} }
+        }
         val band = statBand ?: return
         statBand = null
         try {
@@ -1658,10 +1769,11 @@ class CaptureService : Service() {
         lastShots.clear()
         // 진행 중이던 경보 타이머·대기 중인 안내도 함께 비운다 (PC reset_game 과 같다)
         gameGen++
-        warns.clear()
+        synchronized(warns) { warns.clear() }
         speaker.clearQueue()
         currentSpeed = if (Prefs.speedLock(this)) 2 else lastAutoSpeed
         speedCand = 0; speedCandN = 0
+        speedTiming.reset(currentSpeed)
         Bus.speed = currentSpeed
         Bus.onState(session, seq)
     }
@@ -1836,6 +1948,8 @@ class CaptureService : Service() {
         private const val SPEED_CHECK_MS = 600L
         /** 배속 버튼에서 이 시간 안에 읽었으면 등록 사진으로는 찾지 않는다 (v5.6) */
         private const val SPEED_BUTTON_FRESH_MS = 30_000L
+        /** 배속 버튼 자리를 찾은 뒤 그 둘레만 읽는 간격 (v5.7) */
+        private const val SPEED_FAST_MS = 250L
         /** 경보 타이머 간격 (PC: 0.5초) */
         private const val WARN_TICK_MS = 500L
 
