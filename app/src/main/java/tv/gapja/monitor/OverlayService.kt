@@ -829,7 +829,8 @@ class OverlayService : Service() {
             }
         }
         // v5.8: 아래 한 줄 글자(보스이름, 배속)나 메뉴 때문에 창 폭이 바뀌면, 버튼이 제자리에 있도록 창을 옆으로 맞춘다
-        chipBtnLeft = -1
+        // 처음 붙일 때 창 왼쪽 = 버튼 왼쪽(저장된 자리)이므로 0 에서 시작한다
+        chipBtnLeft = 0
         box.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
             val nl = mainBtn.left
             val old = chipBtnLeft
@@ -1338,7 +1339,10 @@ class OverlayService : Service() {
             fun syncW() { wLabel.text = "가운데 사진 크기: ${Prefs.wheelSizeDp(this)}dp" }
             syncW()
             box.addView(wLabel)
-            box.addView(SeekBar(uiCtx).apply {
+            val wBar = SeekBar(uiCtx)
+            // 게임 위에서 파란 점으로 크기를 바꾸면 이 글자 · 막대도 맞춘다
+            panelSyncWheel = { syncW(); wBar.progress = Prefs.wheelSizeDp(this) - Prefs.WHEEL_MIN_DP }
+            box.addView(wBar.apply {
                 setPadding(dp(10), dp(3), dp(10), dp(3))
                 setMax(Prefs.WHEEL_MAX_DP - Prefs.WHEEL_MIN_DP)
                 setProgress(Prefs.wheelSizeDp(this@OverlayService) - Prefs.WHEEL_MIN_DP)
@@ -1728,6 +1732,7 @@ class OverlayService : Service() {
 
     /** 세부설정 창을 닫는다 — 평소에는 부드럽게 흐려지며 사라진다 (fast = 바로 떼기: 앱 종료·화면 전환 때) */
     private fun hidePanel(fast: Boolean = false) {
+        panelSyncWheel = null
         panelAnim?.cancel(); panelAnim = null
         val p = panel ?: return
         panel = null
@@ -2499,6 +2504,8 @@ class OverlayService : Service() {
     private var wheelLp: WindowManager.LayoutParams? = null
     /** 위치조절에서 크기 점을 끄는 동안의 지름(px) — 0 이하면 저장값 */
     private var wheelLiveD = -1f
+    /** 세부설정 창이 열려 있으면 '가운데 사진 크기' 글자 · 막대를 맞추는 함수 */
+    private var panelSyncWheel: (() -> Unit)? = null
 
     private fun wheelD(): Float = if (wheelLiveD > 0f) wheelLiveD else dp(Prefs.wheelSizeDp(this)).toFloat()
 
@@ -2656,7 +2663,7 @@ class OverlayService : Service() {
                         Prefs.setWheelSizeDp(this, (wheelLiveD / resources.displayMetrics.density).roundToInt())
                         wheelLiveD = -1f
                         layoutWheel()
-                        render()   // 세부설정 창의 크기 글자도 맞춘다
+                        panelSyncWheel?.invoke()   // 세부설정 창의 크기 글자 · 막대도 맞춘다
                     }
                     resizing = false
                     true

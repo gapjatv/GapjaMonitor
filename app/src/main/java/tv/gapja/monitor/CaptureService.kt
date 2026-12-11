@@ -1442,8 +1442,8 @@ class CaptureService : Service() {
                     (if (chances.basis == Predictor.BASIS_STATS) "합산 통계 침공 ${inv.games}판 기준 — "
                     else "누적 ${seq.games.size}판 기준 — ") + Predictor.chanceLog(chances))
             Bus.showRemaining(now, Prefs.remainShowSec(this) * 1000L)
-            // v5.8: 회전 스타일 — 가운데 큰 원 바로 아래에 가장 확률이 높은 80R 예상보스
-            Bus.setWheel80(chances.list.firstOrNull()?.name ?: now.firstOrNull(), false)
+            // v5.8: 회전 스타일 — 가운데 큰 원 바로 아래에 가장 확률이 높은 80R 예상보스 (기록이 없어 확률을 모르면 띄우지 않는다)
+            Bus.setWheel80(if (chances.hasData) chances.list.firstOrNull()?.name else null, false)
             // v4.7: 저장된 보스 mp3 를 이어 붙여 알려 준다 (퍼센트는 말하지 않음) — 조각이 없으면 TTS
             speaker.sayRemaining(chances)
         }, delayMs)
