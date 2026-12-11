@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.util.Log
 import org.opencv.core.Mat
+import org.opencv.core.MatOfByte
 import org.opencv.imgcodecs.Imgcodecs
 import tv.gapja.monitor.core.BossCatalog
 import tv.gapja.monitor.core.GameMode
@@ -40,6 +41,11 @@ class TemplateStore(private val ctx: Context) {
         if (seenGeneration != generation) { cache.clear(); seenGeneration = generation }
         cache[fileName]?.let { return it }
         if (cache.containsKey(fileName)) return null   // 없음을 캐시해 둔다
+        if (isBuiltin(fileName)) {
+            val bm = loadBuiltin(fileName.removePrefix(BUILTIN_PREFIX))
+            cache[fileName] = bm
+            return bm
+        }
         val f = File(dir, fileName)
         val m: Mat? = if (!f.exists()) null else try {
             // 그레이스케일로 읽는다 (CvOps 가 단일 채널로 다룬다)
@@ -63,8 +69,47 @@ class TemplateStore(private val ctx: Context) {
     /** 이 기기(핸드폰·뮤뮤)에서 찍어 앱에 기본으로 넣어 둔 사진인지 */
     fun isDeviceBundled(fileName: String): Boolean = fileName in AssetInstaller.deviceTemplateNames(ctx)
 
-    /** 이 기기에서 찍은 사진인지 (내가 등록했거나, 기기용 기본 사진) — PC 사진이 아님 */
-    fun isPhoneShot(fileName: String): Boolean = isUser(fileName) || isDeviceBundled(fileName)
+    /** 이 기기에서 찍은 사진인지 (내가 등록했거나, 기기용 기본 사진 · 숨은 기본 사진) — PC 사진이 아님 */
+    fun isPhoneShot(fileName: String): Boolean = isUser(fileName) || isDeviceBundled(fileName) || isBuiltin(fileName)
+
+    // ── 숨은 기본 사진 (v5.9) ─────────────────────────────────────
+    //  사진 등록 · 사진 보기 화면에는 나오지 않는다 (사용자가 직접 찍을 수 있게 비워 둔다).
+    //  그 보스를 내가 직접 등록하지 않았을 때만 2순위로 인식에 쓴다. — 지금은 침공 양술사
+    //  (깃허브 사진 저장소 phone/ · mumu/ 의 침공_양술사 사진, assets/builtin/{phone|mumu}/)
+
+    /** 숨은 기본 사진인지 (파일 이름 앞에 '@' 를 붙여 구분한다) */
+    fun isBuiltin(fileName: String): Boolean = fileName.startsWith(BUILTIN_PREFIX)
+
+    private val builtinNames: Set<String> by lazy {
+        try { ctx.assets.list(builtinDir())?.toSet() ?: emptySet() } catch (_: Exception) { emptySet() }
+    }
+
+    /** 이 기기용 숨은 기본 사진 폴더 (뮤뮤·에뮬레이터는 x86) */
+    private fun builtinDir(): String {
+        val abi = android.os.Build.SUPPORTED_ABIS.firstOrNull() ?: ""
+        return "builtin/" + if (abi.startsWith("x86")) "mumu" else "phone"
+    }
+
+    private fun loadBuiltin(name: String): Mat? = try {
+        val bytes = ctx.assets.open("${builtinDir()}/$name").use { it.readBytes() }
+        Imgcodecs.imdecode(MatOfByte(*bytes), Imgcodecs.IMREAD_GRAYSCALE).takeIf { !it.empty() }
+    } catch (e: Exception) {
+        Log.w(TAG, "숨은 기본 사진 읽기 실패: $name", e); null
+    }
+
+    /**
+     * 그 보스 인식에 쓸 숨은 기본 사진들 (기본 → 보조) — 침공에서, 그 보스의 '침공_' 내 사진이 없을 때만.
+     * 내 태초 사진이 있어도 침공에서는 이 사진이 먼저다 (침공 화면 사진이라 더 잘 맞는다). 내 태초 사진은 보조로 같이 본다.
+     */
+    fun builtinFor(name: String, mode: GameMode): List<String> {
+        if (mode != GameMode.INVASION || builtinNames.isEmpty()) return emptyList()
+        val base = "${INVASION_PREFIX}$name"
+        if (userShots(base).isNotEmpty()) return emptyList()
+        return listOf("$base.png", "${base}_2.png")
+            .filter { it in builtinNames }
+            .map { BUILTIN_PREFIX + it }
+            .filter { get(it) != null }
+    }
 
     /**
      * 인식에 써도 되는 사진인지 — 파일이 있으면 쓴다. (v3.2)
@@ -143,7 +188,7 @@ class TemplateStore(private val ctx: Context) {
 
     /** 그 보스 인식에 쓰는 기본 사진이 내가 등록한 사진인지 (발열 줄이기용) */
     fun bossFileIsUser(name: String, mode: GameMode): Boolean =
-        forBossFile(name, mode)?.let { isPhoneShot(it) } == true
+        forBossFile(name, mode)?.let { !isBuiltin(it) && isPhoneShot(it) } == true   // 숨은 기본 사진은 다른 기기 사진이라 크기를 넓게 본다
 
     // ── 되돌리기 ──
 
@@ -201,6 +246,8 @@ class TemplateStore(private val ctx: Context) {
 
     /** 그 보스 인식에 쓰는 기본 사진 파일 이름 (없으면 null) */
     fun forBossFile(name: String, mode: GameMode): String? {
+        // v5.9: 침공에서 그 보스의 '침공_' 내 사진이 없으면 숨은 기본 사진이 먼저 (지금은 침공 양술사)
+        builtinFor(name, mode).firstOrNull()?.let { return it }
         // 내가 등록한 사진이 있으면 그중 첫 장이 기본 사진 (기본 자리 → 보조 순서)
         userShotsFor(name, mode).firstOrNull { get(it) != null }?.let { return it }
         val inv = "${INVASION_PREFIX}$name.png"
@@ -231,15 +278,17 @@ class TemplateStore(private val ctx: Context) {
 
     /** 모드에 맞는 보조 스샷 — 침공이면 '침공_' 보조 스샷도 함께 */
     fun extraShots(name: String, mode: GameMode): List<String> {
+        // v5.9: 숨은 기본 사진의 보조 사진 (기본 사진으로 첫 장을 썼으면 나머지)
+        val bi = builtinFor(name, mode).drop(1)
         // 내 사진이 있으면 기본 사진으로 고른 첫 장을 뺀 나머지 내 사진만 보조로 쓴다
         val mine = userShotsFor(name, mode)
         if (mine.isNotEmpty()) {
             val primary = forBossFile(name, mode)
-            return mine.filter { it != primary }
+            return bi + mine.filter { it != primary }
         }
         val inv = if (mode == GameMode.INVASION) extraShots("${INVASION_PREFIX}$name") else emptyList()
-        if (invasionOnlyShots(name, mode)) return inv.filter { usable(it) }
-        return (inv + extraShots(name)).filter { usable(it) }
+        if (invasionOnlyShots(name, mode)) return bi + inv.filter { usable(it) }
+        return bi + (inv + extraShots(name)).filter { usable(it) }
     }
 
     /** 템플릿이 있는 보스만 돌려준다 */
@@ -404,6 +453,9 @@ class TemplateStore(private val ctx: Context) {
 
         /** 내 사진의 보조 자리 — 보스마다 보조는 1장만 (v2.8) */
         const val USER_EXTRA = "_2"
+
+        /** 숨은 기본 사진 이름 앞에 붙이는 표시 (v5.9) — 파일 이름에는 쓰지 않는 글자 */
+        const val BUILTIN_PREFIX = "@"
 
         /** 사진이 바뀔 때마다 올라간다 — 감시 중인 서비스가 캐시를 비우게 한다 */
         @Volatile var generation: Int = 0

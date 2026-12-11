@@ -15,13 +15,15 @@ import kotlin.math.max
 import kotlin.math.min
 
 /**
- * '회전 스타일' 보스 사진 (v5.8) — 지금 보스는 가운데 큰 원(초록 테두리),
+ * '회전 스타일' 보스 사진 (v5.8) — 지금 보스는 가운데 큰 원,
  * 지난 보스는 위로 한 칸씩 올라가며 작아지고 흐려지고, 위·아래 개수를 맞추려고 오래된 보스는
  * 돌아서 아래쪽(80R 예상 · 시공보스 아래)에서 나타나 올라온다. 자리 계산은 [WheelPlan].
  *
  *   • 원 안쪽 색 · 테두리는 기존 보스 사진 줄과 같다 (BossCircles, 흰 테두리, 시공보스 빨강)
  *   • 위·아래 같은 칸 번호면 크기 · 겹침 · 진하기가 같다
- *   • 원 안 12시에 라운드(10R, 20R …) — 아래쪽은 위가 겹쳐 가리므로 6시(아래)에 표시
+ *   • v5.9 글씨는 가운데 큰 원(지금 라운드, 예: 80R · 12시) · 시공보스('시공') · 80R 칸('예상'/'확정')에만 — 나머지는 사진만
+ *   • v5.9 가운데 큰 원 테두리 = 위험 경보까지 남은 시간. 12시부터 시계 방향으로 줄어들고 다 없어지면 경보
+ *     (태초 초록 · 침공 주황). 경보가 없는 보스는 테두리가 꽉 찬 채로 있다.
  *   • 보스가 바뀌면 0.48초 동안 부드럽게 옮겨 간다. 판이 끝나면 아래에서 위로 차례로 흐려지며 사라진다.
  *
  * 창(이 뷰) 가운데 = 가운데 큰 원의 가운데.
@@ -40,6 +42,16 @@ class BossWheelView(ctx: Context) : View(ctx) {
     /** 위치조절 중이면 점선 테두리와 크기 손잡이 */
     var editing: Boolean = false
         set(v) { if (field != v) { field = v; invalidate() } }
+
+    /** v5.9: 가운데 큰 원 테두리 색 (태초 초록 · 침공 주황) */
+    var centerColor: Int = GREEN
+        set(v) { if (field != v) { field = v; invalidate() } }
+
+    /**
+     * v5.9: 그 보스의 위험 경보까지 남은 비율 — 1 = 방금 시작, 0 = 경보 지남, 음수 = 경보 타이머 없음(테두리 꽉 참).
+     * 가운데 큰 원에만 쓴다.
+     */
+    var warnLeft: ((String) -> Float)? = null
 
     /** 화면에 그리는 한 원의 값 (y 는 창 가운데 기준) */
     private class St(val key: String, val boss: String, val label: String, val kind: Int,
@@ -198,6 +210,7 @@ class BossWheelView(ctx: Context) : View(ctx) {
 
     override fun onDraw(c: Canvas) {
         val cx = width / 2f; val cy = height / 2f
+        ringTicking = false
         val sw = sweep
         val list: List<St> = sw ?: current()
         // 먼 칸부터 그려서 가운데에 가까운 원이 위에 오게 (가운데 큰 원이 맨 위)
@@ -225,6 +238,10 @@ class BossWheelView(ctx: Context) : View(ctx) {
             handleRim.strokeWidth = dpf(1.5f)
             c.drawCircle(hx, hy, dpf(9f), handleRim)
         }
+        // v5.9: 경보 테두리가 줄어드는 중이면 0.08초마다, 아니면 0.5초마다 다시 본다 (막 걸린 경보 타이머를 놓치지 않게)
+        if (sw == null && hasContent && !editing && warnLeft != null) {
+            postInvalidateDelayed(if (ringTicking) RING_TICK_MS else RING_IDLE_MS)
+        }
     }
 
     private fun drawCircle(c: Canvas, s: St, cx: Float, cy: Float, d: Float, alpha: Float) {
@@ -237,19 +254,23 @@ class BossWheelView(ctx: Context) : View(ctx) {
             rf.set(cx - r, cy - r, cx + r, cy + r)
             c.drawBitmap(bmp, null, rf, bmpPaint)
         }
-        val (col, k, minW) = when (s.kind) {
-            WheelPlan.KIND_CENTER -> Triple(GREEN, 0.065f, 2.5f)
-            WheelPlan.KIND_SPECIAL -> Triple(RED, 0.06f, 2f)
-            else -> Triple(Color.WHITE, 0.035f, 1.2f)
+        if (s.kind == WheelPlan.KIND_CENTER) {
+            drawCenterRing(c, s.boss, cx, cy, r, d, ia)
+        } else {
+            val (col, k, minW) = when (s.kind) {
+                WheelPlan.KIND_SPECIAL -> Triple(RED, 0.06f, 2f)
+                else -> Triple(Color.WHITE, 0.035f, 1.2f)
+            }
+            ringPaint.color = col
+            ringPaint.alpha = ia
+            ringPaint.strokeWidth = max(dpf(minW), d * k)
+            c.drawCircle(cx, cy, r - ringPaint.strokeWidth / 2f, ringPaint)
         }
-        ringPaint.color = col
-        ringPaint.alpha = ia
-        ringPaint.strokeWidth = max(dpf(minW), d * k)
-        c.drawCircle(cx, cy, r - ringPaint.strokeWidth / 2f, ringPaint)
-        if (s.label.isEmpty()) return
-        // 라운드 표시: 위쪽 · 가운데는 12시, 아래쪽은 6시 (위가 겹쳐 가리므로)
+        // v5.9: 글씨는 가운데 큰 원(지금 라운드) · 시공보스 · 80R 칸에만. 나머지 보스는 사진만 보여 준다.
+        if (s.label.isEmpty() || s.kind == WheelPlan.KIND_RING) return
+        // 가운데는 12시, 아래쪽(시공 · 예상)은 6시 (위가 겹쳐 가리므로) — 아래쪽 글씨는 작게
         val fixed = s.kind == WheelPlan.KIND_80 || s.kind == WheelPlan.KIND_SPECIAL
-        val fs = max(dpf(8.5f), d * (if (fixed) 0.14f else 0.15f))
+        val fs = if (fixed) max(dpf(7.5f), d * 0.13f) else max(dpf(8.5f), d * 0.15f)
         textPaint.textSize = fs
         val tw = textPaint.measureText(s.label)
         val ph = fs * 1.32f
@@ -270,6 +291,40 @@ class BossWheelView(ctx: Context) : View(ctx) {
         c.drawText(s.label, cx, py - (fm.ascent + fm.descent) / 2f, textPaint)
     }
 
+    private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val arcPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND
+    }
+    /** 이번 그리기에서 테두리가 줄어드는 중인 가운데 원이 있었는지 — 있으면 곧 다시 그린다 */
+    private var ringTicking = false
+
+    /**
+     * 가운데 큰 원 테두리 (v5.9) — 위험 경보까지 남은 시간.
+     * 12시에서 시작해 시계 방향으로 줄어들고, 지나간 자리는 어두운 바탕 고리만 남는다.
+     */
+    private fun drawCenterRing(c: Canvas, boss: String, cx: Float, cy: Float, r: Float, d: Float, ia: Int) {
+        val sw = max(dpf(3f), d * 0.075f)
+        val rr = r - sw / 2f
+        val f = warnLeft?.invoke(boss) ?: -1f
+        if (f < 0f) {
+            // 경보 타이머가 없는 보스 — 테두리 꽉 참
+            ringPaint.color = centerColor; ringPaint.alpha = ia; ringPaint.strokeWidth = sw
+            c.drawCircle(cx, cy, rr, ringPaint)
+            return
+        }
+        trackPaint.color = TRACK; trackPaint.alpha = (Color.alpha(TRACK) * ia / 255f).toInt()
+        trackPaint.strokeWidth = sw
+        c.drawCircle(cx, cy, rr, trackPaint)
+        val left = f.coerceIn(0f, 1f)
+        if (left > 0f) {
+            arcPaint.color = centerColor; arcPaint.alpha = ia; arcPaint.strokeWidth = sw
+            rf.set(cx - rr, cy - rr, cx + rr, cy + rr)
+            if (left >= 0.999f) c.drawCircle(cx, cy, rr, arcPaint)
+            else c.drawArc(rf, -90f + 360f * (1f - left), 360f * left, false, arcPaint)
+            if (left < 1f) ringTicking = true
+        }
+    }
+
     /** 크기 손잡이 자리 — 가운데 원 오른쪽 아래 */
     private fun handlePos(): Pair<Float, Float> {
         val cx = width / 2f; val cy = height / 2f
@@ -286,7 +341,7 @@ class BossWheelView(ctx: Context) : View(ctx) {
 
     companion object {
         /** 가운데에서 1~6칸 크기 (가운데 원 대비) — 위·아래 같다 */
-        val SIZES = floatArrayOf(0.72f, 0.60f, 0.50f, 0.42f, 0.36f, 0.31f)
+        val SIZES = floatArrayOf(0.75f, 0.64f, 0.55f, 0.48f, 0.43f, 0.39f)   // v5.9: 끝 쪽이 잘 보이게 조금씩 키움
         /** 1~6칸 진하기 */
         val ALPHAS = floatArrayOf(0.96f, 0.84f, 0.72f, 0.60f, 0.50f, 0.42f)
         /** 원끼리 겹침 (작을수록 더 겹침) */
@@ -296,6 +351,10 @@ class BossWheelView(ctx: Context) : View(ctx) {
         const val SWEEP_FADE_MS = 320L
         private val GREEN = Color.parseColor("#FF2ECC71")
         private val RED = Color.parseColor("#FFE74C3C")
+        /** 경보 테두리에서 지나간 자리 (어두운 바탕 고리) */
+        private val TRACK = Color.parseColor("#B3101820")
+        const val RING_TICK_MS = 80L
+        const val RING_IDLE_MS = 500L
 
         private fun ease(x: Float) = x * x * (3 - 2 * x)
         private fun lerp(a: Float, b: Float, t: Float) = a + (b - a) * t

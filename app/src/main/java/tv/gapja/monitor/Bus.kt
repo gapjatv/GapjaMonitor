@@ -109,6 +109,16 @@ object Bus {
     /** wheel80 이 태초 확정 보스인지 (false 면 침공 예상) */
     @Volatile var wheel80Confirmed: Boolean = false
 
+    /**
+     * v5.9 위험 경보 타이머 한 개 — 회전 스타일 가운데 원 테두리가 줄어드는 데 쓴다.
+     * @param base 목표 시간(게임 안 초) · progress 지금까지 흐른 게임 시간 · atT progress 를 잰 시각(elapsedRealtime)
+     * @param speed 지금 흐르는 빠르기(배속) · done 경보가 이미 울림
+     */
+    class WarnRing(val base: Double, val progress: Double, val atT: Long, val speed: Int, val done: Boolean)
+
+    /** 보스 이름 → 경보 타이머 (없는 보스는 경보 타이머 없음) */
+    @Volatile var warnRings: Map<String, WarnRing> = emptyMap()
+
     fun setWheel80(boss: String?, confirmed: Boolean) {
         main.post { wheel80 = boss; wheel80Confirmed = confirmed; fireChange() }
     }

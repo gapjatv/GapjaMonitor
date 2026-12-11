@@ -139,6 +139,8 @@ class CaptureService : Service() {
         val startT = lastT
     }
     private val warns = ArrayList<Warn>()
+    /** v5.9: 이번 판에 위험 경보가 울린 보스 — 회전 스타일 가운데 원 테두리를 다 줄어든 채로 둔다 */
+    private val warnFired = HashSet<String>()
     /** 판이 바뀔 때마다 올라간다 — 이전 판 경보가 새 판에 울리지 않게 */
     private var gameGen = 0
     private var warnTickerPosted = false
@@ -203,7 +205,7 @@ class CaptureService : Service() {
             ACTION_UNDO -> handlerOn().post { undoLast() }
             ACTION_PAUSE -> handlerOn().post {
                 paused = true; Bus.paused = true
-                synchronized(warns) { warns.clear() }
+                synchronized(warns) { warns.clear(); warnFired.clear(); publishWarnRings() }
                 Bus.log("⏸ [일시정지] 화면 공유는 유지한 채 인식을 멈췄습니다. [재개] 로 바로 다시 시작합니다.")
                 updateNotification("일시정지 · ${session.mode.label}")
                 Bus.onState(session, seq)
@@ -738,6 +740,36 @@ class CaptureService : Service() {
         return hit
     }
 
+    // ── v5.9: 기본 로비 알아보기 (2순위) ──
+    private val lobbyFallback by lazy { LobbyFallback(this) }
+    /** 다음에 기본 로비 알아보기를 할 시각 — 게임 중에는 3초에 한 번만 (발열 줄이기) */
+    private var fallbackNextAt = 0L
+    /** 지난번 기본 로비 알아보기가 로비를 찾았는지 — 찾았으면 매번 다시 본다 (연달아 맞아야 로비로 보니까) */
+    private var fallbackLastHit = false
+    private var fallbackLogged = false
+
+    /**
+     * 등록한 로비 사진으로 태초/침공 로비를 못 찾았을 때 쓰는 2순위 (v5.9).
+     * 화면 가운데 띠의 '마계 포탈'(침공) / '고대 사원'(태초) 글자, 안 되면 랭킹 깃발 모양으로 알아본다.
+     */
+    private fun fallbackLobby(scr: Mat, now: Long): LobbyHit? {
+        if (!fallbackLastHit && now < fallbackNextAt) return null
+        fallbackNextAt = now + FALLBACK_GAP_MS
+        val area = if (scr.cols() > scr.rows()) Bus.gameArea else null
+        val r = try { lobbyFallback.detect(scr, area) } catch (e: Throwable) {
+            Log.w(TAG, "기본 로비 알아보기 실패", e); null
+        }
+        fallbackLastHit = r != null
+        if (r == null) return null
+        val lobby = if (r.mode == GameMode.INVASION) PcDefaults.LOBBY_INVASION else PcDefaults.LOBBY_NORMAL
+        if (!fallbackLogged) {
+            fallbackLogged = true
+            Bus.log("🧩 [기본 로비 알아보기] 등록한 로비 사진 대신 화면의 ${if (r.mode == GameMode.INVASION) "'마계 포탈'" else "'고대 사원'"} " +
+                    "${r.cue}로 ${lobby}를 알아봤습니다. (정확도 ${pct(r.score)} · 다른 로비 ${pct(r.otherScore)})")
+        }
+        return LobbyHit(lobby, r.mode, r.score, "기본 로비 ${r.cue}.png")
+    }
+
     /** 마지막 로비 판정 로그 시각 (같은 내용이 계속 쌓이지 않게) */
     private var lastLobbyAmbigLog = 0L
 
@@ -861,11 +893,19 @@ class CaptureService : Service() {
         // 태초로비 사진이 침공로비 화면에도 75~78% 로 맞는다 (기준 72%).
         // 그래서 침공로비에서 화면이 조금씩 움직일 때마다 태초/침공이 번갈아 골라져
         // "태초모드 > 침공모드 전환" 이 계속 반복됐다.
-        val hits = listOfNotNull(
+        var hits = listOfNotNull(
             scoreLobby(scr, PcDefaults.LOBBY_NORMAL, GameMode.NORMAL, rg),
             scoreLobby(scr, PcDefaults.LOBBY_INVASION, GameMode.INVASION, rg),
             scoreLobby(scr, PcDefaults.LOBBY_COMMON, null, rg)
         )
+        // v5.9: 등록한 로비 사진으로 태초/침공 로비를 못 찾았거나 둘이 애매하면, 기본 로비 알아보기(2순위)로 정한다
+        //     ('마계 포탈' / '고대 사원' 띠 글자 · 랭킹 깃발 — 앱 안에 숨겨 둔 사진, 사진 등록 화면에는 안 보임)
+        val modeHits = hits.filter { it.mode != null }
+        val ambiguous = modeHits.size >= 2 &&
+            kotlin.math.abs(modeHits[0].score - modeHits[1].score) < PcDefaults.LOBBY_MODE_MARGIN
+        if (modeHits.isEmpty() || ambiguous) {
+            fallbackLobby(scr, now)?.let { hits = listOf(it) }
+        }
         val top = hits.maxByOrNull { it.score }
         if (top != null) {
             val lobby = top.lobby
@@ -1026,6 +1066,7 @@ class CaptureService : Service() {
                 }
             }
             currentSpeed = ch.speed
+            publishWarnRings()   // v5.9: 회전 스타일 가운데 원 테두리도 고친 시간으로
         }
         lastAutoSpeed = ch.speed
         Bus.speed = ch.speed
@@ -1135,12 +1176,13 @@ class CaptureService : Service() {
                 val phone = templates.isPhoneShot(fn)
                 if (!phone && !inBand) continue
                 val ex = templates.get(fn) ?: continue
-                val sc = if (phone && Prefs.powerSave(this)) NARROW_SCALES else BossCatalog.SCALES
+                // 숨은 기본 사진은 다른 기기에서 찍은 사진이라 발열 줄이기여도 크기를 넓게 본다
+                val sc = if (phone && !templates.isBuiltin(fn) && Prefs.powerSave(this)) NARROW_SCALES else BossCatalog.SCALES
                 val ez = searchIn(rg, scr, ex) { matcher.multiScale(it, ex, th, scales = sc, downscale = downscale) }
                 if (ez.out.score > out.score) { out = ez.out; rgn = ez.rg }
                 if (out.score >= th) {
                     ok = true
-                    Bus.log("🖼 [보조 사진 인식] $name — '${fn.removeSuffix(".png")}' 로 찾았습니다. " +
+                    Bus.log("🖼 [보조 사진 인식] $name — '${fn.removePrefix(TemplateStore.BUILTIN_PREFIX).removeSuffix(".png")}' 로 찾았습니다. " +
                             "(정확도 ${pct(out.score)})")
                     break
                 }
@@ -1517,11 +1559,42 @@ class CaptureService : Service() {
         synchronized(warns) {
             warns.removeAll { it.boss == name }
             warns.add(Warn(name, mode, base, gameGen))
+            warnFired.remove(name)
+            publishWarnRings()
         }
         if (!warnTickerPosted) {
             warnTickerPosted = true
             handlerOn().postDelayed(warnTicker, WARN_TICK_MS)
         }
+    }
+
+    /**
+     * 지금 그 경보 타이머가 흐르는 빠르기 (게임 시간 / 실제 시간).
+     *   배속 고정: 태초 2배 · 침공은 앞 일부만 2배, 나머지 1배 · 배속 자동: 화면에서 읽은 배속
+     */
+    private fun warnSpeed(w: Warn, locked: Boolean): Int = if (locked) {
+        if (w.mode == GameMode.INVASION) {
+            val early = w.base * PcDefaults.INVASION_EARLY_2X_PCT / 100.0
+            if (w.progress < early) 2 else 1
+        } else 2
+    } else {
+        max(1, currentSpeed)   // v5.6: 태초도 1배속으로 할 수 있어서 화면에서 읽은 배속 그대로
+    }
+
+    /**
+     * v5.9: 경보 타이머 상태를 화면에 알린다 — 회전 스타일 가운데 원 테두리가 이것으로 줄어든다.
+     * warns 를 잠근 채로 부른다.
+     */
+    private fun publishWarnRings() {
+        val now = SystemClock.elapsedRealtime()
+        val locked = Prefs.speedLock(this)
+        val m = HashMap<String, Bus.WarnRing>()
+        for (n in warnFired) m[n] = Bus.WarnRing(1.0, 1.0, now, 1, true)
+        for (w in warns) {
+            if (w.gen != gameGen) continue
+            m[w.boss] = Bus.WarnRing(w.base, w.progress, w.lastT, warnSpeed(w, locked), false)
+        }
+        Bus.warnRings = m
     }
 
     private val warnTicker = object : Runnable {
@@ -1537,24 +1610,19 @@ class CaptureService : Service() {
                     if (w.gen == gameGen) Bus.log("🛑 [${w.boss}] 목록에서 빠져 경보 타이머를 취소했습니다.")
                     iter.remove(); continue
                 }
-                val speed = if (locked) {
-                    if (w.mode == GameMode.INVASION) {
-                        val early = w.base * PcDefaults.INVASION_EARLY_2X_PCT / 100.0
-                        if (w.progress < early) 2 else 1
-                    } else 2
-                } else {
-                    max(1, currentSpeed)   // v5.6: 태초도 1배속으로 할 수 있어서 화면에서 읽은 배속 그대로
-                }
+                val speed = warnSpeed(w, locked)
                 val elapsed = (now - w.lastT) / 1000.0
                 w.lastT = now
                 w.progress += elapsed * speed
                 if (w.progress >= w.base) {
                     iter.remove()
+                    warnFired.add(w.boss)
                     val what = speaker.playWarning(w.boss)
                     Bus.log("🚨 [${w.boss}] (${w.mode.label}) 위험 경보! " +
                             (what ?: "(경보음·경보 멘트가 없어 소리 없이 넘어갑니다)"))
                 }
             }
+            publishWarnRings()
             }
             if (warns.isNotEmpty() && running) {
                 warnTickerPosted = true
@@ -1754,7 +1822,7 @@ class CaptureService : Service() {
         lastShots.clear()
         // 진행 중이던 경보 타이머·대기 중인 안내도 함께 비운다 (PC reset_game 과 같다)
         gameGen++
-        synchronized(warns) { warns.clear() }
+        synchronized(warns) { warns.clear(); warnFired.clear(); publishWarnRings() }
         speaker.clearQueue()
         currentSpeed = if (Prefs.speedLock(this)) 2 else lastAutoSpeed
         speedCand = 0; speedCandN = 0
@@ -1924,6 +1992,8 @@ class CaptureService : Service() {
 
         /** 로비 검사 간격 (PC 는 0.5초마다) */
         private const val LOBBY_CHECK_MS = 600L
+        /** v5.9: 기본 로비 알아보기 간격 (로비를 못 찾는 동안) */
+        private const val FALLBACK_GAP_MS = 3000L
         /** 로비로 초기화한 뒤 쉬는 시간 (PC: 2초) */
         private const val LOBBY_QUIET_MS = 2000L
 

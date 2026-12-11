@@ -2553,26 +2553,23 @@ class OverlayService : Service() {
 
     /**
      * 인식된 보스 순서 → 회전 스타일 자리.
-     *   • 메인보스는 나온 순서대로 10R, 20R … · 침공 히든보스는 '히든'
-     *   • 시공보스(침공특수보스)는 마지막으로 나온 1마리만 — 30R / 50R / 80R
-     *   • 80R 칸: 침공은 메인보스 7마리(70R)일 때 예상보스, 태초는 확정 보스(60R 보스 뒤 ~ 80R 보스 전)
+     *   • 메인보스는 나온 순서대로 10R, 20R … · 침공 히든보스는 '히든' (v5.9: 이 글씨는 가운데 큰 원에만 보인다)
+     *   • 시공보스(침공특수보스)는 마지막으로 나온 1마리만 — '시공'
+     *   • 80R 칸: 침공은 메인보스 7마리(70R)일 때 '예상'보스, 태초는 '확정' 보스(60R 보스 뒤 ~ 80R 보스 전)
      */
     private fun wheelPlanFor(order: List<String>, inv: Boolean, r80: String?, r80Confirmed: Boolean): List<WheelPlan.Slot> {
         val mode = if (inv) GameMode.INVASION else GameMode.NORMAL
         val ring = ArrayList<WheelPlan.Item>()
         var special: WheelPlan.Item? = null
-        var mains = 0; var sps = 0
+        var mains = 0
         val seen = HashMap<String, Int>()
         for (b in order) {
             val n = (seen[b] ?: 0) + 1; seen[b] = n
             val key = "$b#$n"
             when {
                 BossCatalog.isSpecial(b) -> {
-                    sps++
-                    // 나온 차례(1·2·3번째)와 그때까지 메인보스 수 중 늦은 라운드 — 한 마리를 못 알아봐도 라운드가 맞게
-                    val byOrder = SPECIAL_ROUNDS[min(sps, SPECIAL_ROUNDS.size) - 1]
-                    val byMain = SPECIAL_ROUNDS.firstOrNull { it >= mains * 10 } ?: SPECIAL_ROUNDS.last()
-                    special = WheelPlan.Item(key, b, "${max(byOrder, byMain)}R 시공")
+                    // v5.9: 시공보스는 '시공' 글씨만 (라운드 숫자는 가운데 큰 원에만) — 마지막으로 나온 1마리
+                    special = WheelPlan.Item(key, b, "시공")
                 }
                 BossCatalog.isInvasionHidden(b, mode) -> ring.add(WheelPlan.Item(key, b, "히든"))
                 else -> { mains++; ring.add(WheelPlan.Item(key, b, "${mains * 10}R")) }
@@ -2580,7 +2577,7 @@ class OverlayService : Service() {
         }
         val r80Item = r80?.let { b ->
             val showIt = if (r80Confirmed) !inv && mains in 6..7 else inv && mains == 7
-            if (showIt && b !in order) WheelPlan.Item("r80:$b", b, if (r80Confirmed) "80R 확정" else "80R 예상") else null
+            if (showIt && b !in order) WheelPlan.Item("r80:$b", b, if (r80Confirmed) "확정" else "예상") else null
         }
         return WheelPlan.plan(ring, r80Item, special, Prefs.wheelSlots(this))
     }
@@ -2611,6 +2608,9 @@ class OverlayService : Service() {
         if (wheel == null) { buildWheel(); created = true }
         val v = wheel ?: return
         v.editing = editing
+        // v5.9: 가운데 큰 원 테두리 색 — 태초 초록 · 침공 주황 (위치조절 중에는 지금 고르는 모드)
+        val invNow = if (editing) Prefs.layoutInv else Bus.mode == GameMode.INVASION
+        v.centerColor = if (invNow) WHEEL_INV_COLOR else WHEEL_NORMAL_COLOR
         layoutWheel()
         val slots = if (editing) wheelSample(Prefs.layoutInv)
             else wheelPlanFor(real, Bus.mode == GameMode.INVASION, Bus.wheel80, Bus.wheel80Confirmed)
@@ -2619,9 +2619,24 @@ class OverlayService : Service() {
         if (created) { applyBossOpacity(); restack() }
     }
 
+    /**
+     * v5.9: 그 보스의 위험 경보까지 남은 비율 — 가운데 큰 원 테두리가 이만큼 남는다.
+     *   1 = 방금 시작 · 0 = 경보가 울림 · -1 = 경보 타이머 없음(테두리 꽉 참)
+     * 타이머는 0.5초마다 알려 오므로 그 사이는 배속만큼 흘렀다고 보고 이어 그린다 (최대 1.5초까지만).
+     */
+    private fun wheelWarnLeft(boss: String): Float {
+        if (editing) return 0.65f   // 위치조절 예시
+        val r = Bus.warnRings[boss] ?: return -1f
+        if (r.done) return 0f
+        if (r.base <= 0.0) return -1f
+        val dt = (android.os.SystemClock.elapsedRealtime() - r.atT).coerceIn(0L, WARN_EXTRAP_MS) / 1000.0
+        return ((r.base - r.progress - dt * r.speed) / r.base).coerceIn(0.0, 1.0).toFloat()
+    }
+
     @SuppressLint("ClickableViewAccessibility")
     private fun buildWheel() {
         val v = BossWheelView(uiCtx)
+        v.warnLeft = { b -> wheelWarnLeft(b) }
         val d = wheelD()
         v.d0 = d
         val (w, h) = wheelWinSize(d)
@@ -2768,8 +2783,11 @@ class OverlayService : Service() {
         private const val POPUP_FADE_IN_MS = 160L
         /** v5.8: [보스설정] 아래 '2배' 글자색 */
         private val SPEED_GREEN = Color.parseColor("#FF2ECC71")
-        /** v5.8: 침공 시공보스(특수보스)가 나오는 라운드 */
-        private val SPECIAL_ROUNDS = listOf(30, 50, 80)
+        /** v5.9: 회전 스타일 가운데 큰 원 테두리 색 — 태초 초록 · 침공 주황 */
+        private val WHEEL_NORMAL_COLOR = Color.parseColor("#FF2ECC71")
+        private val WHEEL_INV_COLOR = Color.parseColor("#FFF57C1F")
+        /** v5.9: 경보 타이머 소식 사이를 이어 그리는 최대 시간 */
+        private const val WARN_EXTRAP_MS = 1500L
 
         /** 이 시간 동안 안 쓰면 [보스설정] 버튼을 흐리게 한다 */
         private const val IDLE_FADE_MS = 60_000L
