@@ -346,7 +346,7 @@ class SpeedReader private constructor(
         const val SEARCH_LEFT = 0.45
         /** 판정에 쓰는 원 반지름 (기준 크기 px — 버튼 테두리 바깥 반지름 약 45) */
         const val DISK_R = 40.0
-        /** 버튼 바깥 반지름 (기준 크기 px) — 게임 위 1X/2X 표시를 이 바깥에 그린다 */
+        /** 버튼 바깥 반지름 (기준 크기 px) */
         const val BTN_R = 45.0
         /** 누른 뒤 그림자가 다 걷히는 시간 (영상으로 잼: 5.0초 — 이 동안은 다시 못 누름) */
         const val SWEEP_MS = 5000L

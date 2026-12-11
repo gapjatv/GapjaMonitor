@@ -127,11 +127,9 @@ class CaptureService : Service() {
     private var speedRoiOffX = 0
     private var speedRoiOffY = 0
     private var speedFastAt = 0L
-    /** 띠의 왼쪽(게임 화면 왼쪽)과 화면 한 장의 가로 크기 — 게임 위 1X/2X 표시 자리 계산용 */
+    /** 띠의 왼쪽(게임 화면 왼쪽)과 화면 한 장의 가로 크기 — 배속 버튼 둘레만 잘라 읽을 자리 계산용 */
     private var statBandX0 = 0
     private var statFrameW = 0
-    /** 게임 위 1X/2X 표시 자리를 마지막으로 알린 값 */
-    private var speedBtnSent: FloatArray? = null
 
     // ── 위험 경보 타이머 (PC schedule_warning) ──
     private class Warn(val boss: String, val mode: GameMode, val base: Double, val gen: Int) {
@@ -1070,32 +1068,15 @@ class CaptureService : Service() {
         onSpeedRead(got, reader)
     }
 
-    /** 읽은 결과로 배속을 정하고(바뀐 시각까지 추정), 게임 위 1X/2X 표시 자리를 알린다 */
+    /** 읽은 결과로 배속을 정한다 (바뀐 시각까지 추정) */
     private fun onSpeedRead(got: Int, reader: SpeedReader) {
         if (got == 0) return
         speedSeenAt = System.currentTimeMillis()
-        publishSpeedButton(reader)
         // 지금 배속과 같으면 '확인' 만 (speedTiming 이 마지막으로 본 시각을 기억)
         if (speedTiming.current != currentSpeed) speedTiming.force(currentSpeed, SystemClock.elapsedRealtime())
         val ch = speedTiming.feed(got, reader.lastSweepFrac, SystemClock.elapsedRealtime())
         if (ch == null) { if (got == currentSpeed) lastAutoSpeed = got; return }
         applySpeedAt(ch, (if (ch.speed == 2) "버튼 초록" else "버튼 회색") + if (ch.bySweep) " · 누른 그림자로 시각 계산" else "")
-    }
-
-    /** 게임 배속 버튼의 자리(화면 비율)를 오버레이에 알린다 — 그 둘레에 1X/2X 표시를 그린다 (v5.7) */
-    private fun publishSpeedButton(reader: SpeedReader) {
-        if (reader.lastCenterX < 0 || statFrameW <= 0 || statFrameH <= 0 || reader.lastScale <= 0.0) return
-        val cx = (statBandX0 + reader.lastCenterX).toFloat() / statFrameW
-        val cy = (statBandY0 + reader.lastCenterY).toFloat() / statFrameH
-        val r = (SpeedReader.BTN_R * reader.lastScale).toFloat() / statFrameW
-        val old = speedBtnSent
-        if (old != null && kotlin.math.abs(old[0] - cx) < 0.004f && kotlin.math.abs(old[1] - cy) < 0.003f &&
-            kotlin.math.abs(old[2] - r) < 0.003f) return
-        val v = floatArrayOf(cx, cy, r)
-        speedBtnSent = v
-        Bus.speedBtn = v
-        Prefs.setSpeedBtnAuto(this, v, statFrameW > statFrameH)
-        Bus.settingsChanged()
     }
 
     /**
@@ -1382,6 +1363,8 @@ class CaptureService : Service() {
             if (Predictor.normal80R(session.activationOrder, session.mainCount()) != target) return@postDelayed
             Bus.log("🎯 [태초 80R 확정] 80라운드 보스는 '$target' 입니다.")
             Bus.showRemaining(listOf(target), NORMAL80_SHOW_MS, sticky = true)
+            // v5.8: 회전 스타일 — 가운데 큰 원 바로 아래에 80R 확정 보스
+            Bus.setWheel80(target, true)
             // 기본: 나하투만 대비 멘트, 나머지는 '80라운드 보스 ○○입니다' — [보스별 음성 · 멘트 바꾸기] 에서 바꿀 수 있다
             // v4.8: 안내 방식(mp3 / 내장 TTS)에 따라 저장된 mp3 또는 TTS 로 알린다
             speaker.sayNormal80(target)
@@ -1459,6 +1442,8 @@ class CaptureService : Service() {
                     (if (chances.basis == Predictor.BASIS_STATS) "합산 통계 침공 ${inv.games}판 기준 — "
                     else "누적 ${seq.games.size}판 기준 — ") + Predictor.chanceLog(chances))
             Bus.showRemaining(now, Prefs.remainShowSec(this) * 1000L)
+            // v5.8: 회전 스타일 — 가운데 큰 원 바로 아래에 가장 확률이 높은 80R 예상보스
+            Bus.setWheel80(chances.list.firstOrNull()?.name ?: now.firstOrNull(), false)
             // v4.7: 저장된 보스 mp3 를 이어 붙여 알려 준다 (퍼센트는 말하지 않음) — 조각이 없으면 TTS
             speaker.sayRemaining(chances)
         }, delayMs)

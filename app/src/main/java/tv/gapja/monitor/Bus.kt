@@ -101,8 +101,17 @@ object Bus {
     /** 지금 게임 배속 (1 또는 2) — [보스설정] 아래 작은 글씨에 쓴다 (v4.4) */
     @Volatile var speed: Int = 2
 
-    /** 화면에서 찾은 게임 배속 버튼 자리 [가운데 x, 가운데 y, 반지름] (화면 비율, 반지름은 가로 비율) — v5.7 1X/2X 표시용 */
-    @Volatile var speedBtn: FloatArray? = null
+    /**
+     * v5.8 회전 스타일 — 가운데 큰 원 바로 아래에 보여 줄 80R 보스.
+     * 침공: 80R 예상보스 4마리를 알릴 때 가장 확률이 높은 보스 · 태초: 80R 확정 보스. 판이 끝나면 비운다.
+     */
+    @Volatile var wheel80: String? = null
+    /** wheel80 이 태초 확정 보스인지 (false 면 침공 예상) */
+    @Volatile var wheel80Confirmed: Boolean = false
+
+    fun setWheel80(boss: String?, confirmed: Boolean) {
+        main.post { wheel80 = boss; wheel80Confirmed = confirmed; fireChange() }
+    }
 
     var onLog: ((String) -> Unit)? = null
 
@@ -199,6 +208,12 @@ object Bus {
             boss80R = b80
             recordedGames = n
             if (order.isEmpty()) { predicted = null; predictedConf = 0.0 }
+            // v5.8: 판이 끝났거나(보스 없음) · 80R 보스가 나왔거나 · 되돌려서 후보가 아니게 되면 회전 스타일의 80R 칸을 비운다
+            wheel80?.let { w ->
+                val stale = order.isEmpty() || w in order ||
+                    (!wheel80Confirmed && w !in tv.gapja.monitor.core.Predictor.remainingMainCandidates(order))
+                if (stale) { wheel80 = null; wheel80Confirmed = false }
+            }
             // 판이 끝났거나, 남은 후보가 달라졌으면(80R 보스가 나옴 · 되돌리기) 예측 화면을 닫는다
             if (remaining.isNotEmpty() && !remainingSticky &&
                 remaining.toSet() != tv.gapja.monitor.core.Predictor.remainingMainCandidates(order).toSet()) {

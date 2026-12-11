@@ -357,29 +357,61 @@ object Prefs {
     fun statEnabled(ctx: Context): Boolean = sp(ctx).getBoolean("stat_on", true)
     fun setStatEnabled(ctx: Context, on: Boolean) = sp(ctx).edit().putBoolean("stat_on", on).apply()
 
-    // ── v5.7: 게임 배속 버튼 둘레의 1X / 2X 표시 ──
+    // ── v5.8: 보스 사진 스타일 — 회전 스타일(가운데 큰 원) / 기존 스타일(사진 줄) ──
 
-    /** 게임 위 1X/2X 표시를 쓸지 (배속 자동일 때만 나온다) */
-    fun speedMarkOn(ctx: Context): Boolean = sp(ctx).getBoolean("speed_mark_on", true)
-    fun setSpeedMarkOn(ctx: Context, on: Boolean) = sp(ctx).edit().putBoolean("speed_mark_on", on).apply()
+    const val STYLE_WHEEL = "wheel"
+    const val STYLE_STRIP = "strip"
 
-    /** 화면에서 찾은 게임 배속 버튼 자리 [가운데 x, 가운데 y, 반지름] (화면 가로·세로 비율, 반지름은 가로 비율) — 세로/가로 따로 */
-    fun speedBtnAuto(ctx: Context, landscape: Boolean): FloatArray? =
-        parseFloats(sp(ctx).getString(if (landscape) "speed_btn_auto_l" else "speed_btn_auto_p", null), 3)
-    fun setSpeedBtnAuto(ctx: Context, v: FloatArray, landscape: Boolean) =
-        sp(ctx).edit().putString(if (landscape) "speed_btn_auto_l" else "speed_btn_auto_p", v.joinToString(",")).apply()
+    /**
+     * 보스 사진 스타일. 앱을 처음 깔았으면 회전 스타일, 예전 버전에서 업데이트했으면 지금까지 쓰던 기존 스타일로 시작한다.
+     * (한 번 정하면 저장해 두고, [위치조절 → 세부설정] 에서 바꾼다)
+     */
+    fun bossStyle(ctx: Context): String {
+        val s = sp(ctx)
+        s.getString("boss_style", null)?.let { if (it == STYLE_WHEEL || it == STYLE_STRIP) return it }
+        val fresh = try {
+            val pi = ctx.packageManager.getPackageInfo(ctx.packageName, 0)
+            pi.firstInstallTime == pi.lastUpdateTime
+        } catch (_: Exception) { false }
+        val v = if (fresh) STYLE_WHEEL else STYLE_STRIP
+        s.edit().putString("boss_style", v).apply()
+        return v
+    }
+    fun setBossStyle(ctx: Context, v: String) = sp(ctx).edit().putString("boss_style", v).apply()
+    fun wheelStyle(ctx: Context): Boolean = bossStyle(ctx) == STYLE_WHEEL
 
-    /** 손으로 옮긴 1X/2X 표시 가운데 [x, y] (화면 비율) — 없으면 찾은 자리를 따른다. 세로/가로 따로 */
-    fun speedMarkPos(ctx: Context, landscape: Boolean): FloatArray? =
-        parseFloats(sp(ctx).getString(if (landscape) "speed_mark_pos_l" else "speed_mark_pos_p", null), 2)
-    fun setSpeedMarkPos(ctx: Context, v: FloatArray?, landscape: Boolean) {
-        val k = if (landscape) "speed_mark_pos_l" else "speed_mark_pos_p"
+    /** 회전 스타일 — 가운데 원 위·아래로 보이는 칸 수 (4~6) */
+    fun wheelSlots(ctx: Context): Int = sp(ctx).getInt("wheel_slots", 5).coerceIn(4, 6)
+    fun setWheelSlots(ctx: Context, n: Int) = sp(ctx).edit().putInt("wheel_slots", n.coerceIn(4, 6)).apply()
+
+    /** 회전 스타일 — 가운데 큰 원 지름 (dp, 모드마다 따로) */
+    fun wheelSizeDp(ctx: Context): Int = lInt(ctx, "wheel_d", 76).coerceIn(WHEEL_MIN_DP, WHEEL_MAX_DP)
+    fun setWheelSizeDp(ctx: Context, dp: Int) =
+        sp(ctx).edit().putInt(lk("wheel_d"), dp.coerceIn(WHEEL_MIN_DP, WHEEL_MAX_DP)).apply()
+    const val WHEEL_MIN_DP = 40
+    const val WHEEL_MAX_DP = 160
+
+    /** 회전 스타일 — 가운데 큰 원 자리 [x, y] (화면 비율, 모드마다 · 세로/가로 화면마다 따로). 없으면 null */
+    fun wheelPos(ctx: Context, landscape: Boolean): FloatArray? {
+        val base = if (landscape) "wheel_pos_l" else "wheel_pos_p"
+        val s = sp(ctx)
+        // 침공 자리를 아직 안 정했으면 태초 자리를 쓴다 (사진 줄과 같은 방식)
+        return parseFloats(s.getString(lk(base), null) ?: s.getString(base, null), 2)
+    }
+    fun setWheelPos(ctx: Context, v: FloatArray?, landscape: Boolean) {
+        val k = lk(if (landscape) "wheel_pos_l" else "wheel_pos_p")
         sp(ctx).edit().apply { if (v == null) remove(k) else putString(k, v.joinToString(",")) }.apply()
     }
 
-    /** 1X/2X 표시 크기 배율 (1.0 = 처음 크기, 게임 버튼보다 조금 큼) */
-    fun speedMarkScale(ctx: Context): Float = sp(ctx).getFloat("speed_mark_scale", 1f)
-    fun setSpeedMarkScale(ctx: Context, v: Float) = sp(ctx).edit().putFloat("speed_mark_scale", v.coerceIn(0.6f, 2.5f)).apply()
+    // ── v5.8: 게임 위 [보스설정] 메뉴에 보일 버튼 ──
+
+    /** 메뉴 버튼 key — 순서대로 메뉴에 놓인다 */
+    val MENU_KEYS = listOf("pause", "capture", "zone", "reset", "misfire", "mode", "speed", "voice", "snaps", "gallery")
+    /** 처음에 꺼져 있는 버튼 (메인 화면 체크로 켠다) */
+    private val MENU_OFF_DEFAULT = setOf("pause", "snaps", "gallery")
+
+    fun menuBtnOn(ctx: Context, key: String): Boolean = sp(ctx).getBoolean("menu_$key", key !in MENU_OFF_DEFAULT)
+    fun setMenuBtnOn(ctx: Context, key: String, on: Boolean) = sp(ctx).edit().putBoolean("menu_$key", on).apply()
 
     private fun parseFloats(s: String?, n: Int): FloatArray? {
         if (s.isNullOrBlank()) return null

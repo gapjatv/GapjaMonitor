@@ -21,6 +21,9 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.provider.Settings
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -35,6 +38,7 @@ import android.widget.Toast
 import tv.gapja.monitor.core.BossCatalog
 import tv.gapja.monitor.core.GameMode
 import tv.gapja.monitor.core.StatTiers
+import tv.gapja.monitor.core.WheelPlan
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -55,6 +59,8 @@ import kotlin.math.roundToInt
  *     (누른 뒤에는 버튼이 [사진표시] 로 바뀌고, 다시 누르면 사진이 보인다)
  *   • [위치조절] 설정 창의 '보스흐림설정' 막대로 보스 사진이 보이는 정도(10~100%)를 바꾼다
  *   • [홈앱이동] 은 메인 화면(앱)으로 돌아간다
+ *   • v5.8 보스 사진 스타일 두 가지 — 회전 스타일(지금 보스가 가운데 큰 원, 지난 보스는 위·아래로) /
+ *     기존 스타일(사진 줄). [위치조절 → 세부설정] 또는 메인 화면에서 고른다.
  *
  * ⚠️ 사진 줄 터치 — 두 가지 중 고를 수 있다 (조절 메뉴 · 메인 화면)
  *    • 기본: 언제든 사진 줄을 손가락으로 끌어서 옮길 수 있다.
@@ -211,11 +217,11 @@ class OverlayService : Service() {
     private fun removeAllWindows() {
         if (zoneView != null) finishZoneEdit(fast = true, save = false)
         if (editing) { editing = false; hidePanel(fast = true); hideEditBar(fast = true) }
-        removeMark(fast = true)
         hideLoading(fast = true)
         hideNotice()
         removeRemain()
         removeStat()
+        removeWheel()
         main.removeCallbacks(resizeTick); rsActive = false; rsTickPosted = false
         liveD = -1; liveLen = -1
         fadingPreview = false
@@ -533,12 +539,16 @@ class OverlayService : Service() {
     // ── [보스설정] 버튼 (누르면 보스캡처 · 위치조절 · 보스리셋 · 음성만 · 홈앱이동 · 종료) ─────────────
 
     private var chipMain: TextView? = null
-    /** [보스설정] 바로 아래 작은 글씨 — 지금 모드·배속 (예: 태초 · 2배). 보스가 인식된 뒤에만 보인다 */
-    private var chipModeTag: TextView? = null
-    /** v5.7: 보스 이름 아래 지금 배속 ('2배' 초록 · '1배' 흰색) */
-    private var chipSpeedTag: TextView? = null
-    /** v5.7: 보스 이름 + 배속 두 줄 묶음 — [보스설정] 버튼이 흐려져도 이 글자는 또렷하게 */
-    private var chipTagBox: LinearLayout? = null
+    /**
+     * v5.8: [보스설정] 바로 아래 한 줄 — '보스이름, 2배' ('2배' 초록 · '1배' 흰색). 보스가 인식된 뒤에만 보인다.
+     * [보스설정] 버튼이 흐려져도 이 글자는 또렷하게 둔다. 이름이 길면 줄이지 않고 옆으로 넓어진다.
+     */
+    private var chipTag: TextView? = null
+    private var chipTagKey = ""
+    /** [보스설정] 을 끄는 중인지 — 끄는 동안에는 폭이 바뀌어도 창을 따로 옮기지 않는다 */
+    private var chipDragging = false
+    /** 창 안에서 버튼 왼쪽 자리 — 아래 글자가 길어져 창이 넓어져도 버튼은 제자리에 있게 */
+    private var chipBtnLeft = -1
     /** 처음(한 번도 옮기기 전) 눈에 띄게 깜박이는 효과 */
     private var chipPulse: android.animation.ObjectAnimator? = null
     private var chipMenu: LinearLayout? = null
@@ -606,29 +616,33 @@ class OverlayService : Service() {
         else -> "보스설정"
     }
 
-    /** [보스설정] 아래 작은 글씨 — 마지막으로 인식된 보스 이름. 보스 인식 중이고 메뉴가 닫혀 있을 때만 보인다 (v4.9) */
+    /**
+     * [보스설정] 아래 한 줄 — '마지막으로 인식된 보스 이름, 지금 배속' (v5.8).
+     * 보스 인식 중이고 메뉴가 닫혀 있을 때만 보인다. 배속: 자동이면 화면에서 읽은 배속('2배' 초록 · '1배' 흰색),
+     * 고정이면 태초 '2배' · 침공 '배속고정'.
+     */
     private fun syncModeTag() {
-        val t = chipModeTag ?: return
+        val t = chipTag ?: return
         val show = Bus.running && Bus.activated.isNotEmpty() && chipMenu?.visibility != View.VISIBLE
         val inv = Bus.mode == tv.gapja.monitor.core.GameMode.INVASION
-        val txt = Bus.activated.lastOrNull() ?: ""
-        if (t.text != txt) t.text = txt
+        val name = Bus.activated.lastOrNull() ?: ""
+        val locked = Prefs.speedLock(this)
+        val (stxt, scol) = when {
+            !locked && Bus.speed >= 2 -> "2배" to SPEED_GREEN
+            !locked -> "1배" to Color.WHITE
+            inv -> "배속고정" to Color.parseColor("#FFD5DBDB")
+            else -> "2배" to SPEED_GREEN
+        }
+        val key = "$name|$stxt|$scol"
+        if (key != chipTagKey) {
+            chipTagKey = key
+            val full = "$name, $stxt"
+            t.text = SpannableString(full).apply {
+                setSpan(ForegroundColorSpan(scol), full.length - stxt.length, full.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            }
+        }
         val vis = if (show) View.VISIBLE else View.GONE
         if (t.visibility != vis) t.visibility = vis
-        // v5.7: 보스 이름 아래 배속 — 배속 자동이면 화면에서 읽은 배속(2배 초록 · 1배 흰색), 고정이면 '고정'
-        chipSpeedTag?.let { sTag ->
-            val locked = Prefs.speedLock(this)
-            val (stxt, scol) = when {
-                !locked && Bus.speed >= 2 -> "2배" to "#FF2ECC71"
-                !locked -> "1배" to "#FFFFFFFF"
-                inv -> "배속 고정" to "#FFD5DBDB"
-                else -> "2배 고정" to "#FF2ECC71"
-            }
-            if (sTag.text != stxt) sTag.text = stxt
-            sTag.setTextColor(Color.parseColor(scol))
-            if (sTag.visibility != vis) sTag.visibility = vis
-        }
-        chipTagBox?.let { if (it.visibility != vis) it.visibility = vis }
         // 보스 인식 뒤 게임 중에는 버튼 글자를 지금 모드('태초모드' / '침공모드')로, 바탕도 모드 색으로 바꾼다.
         // 메뉴를 열었을 때 · 로비로 돌아왔을 때 · 평소에는 '보스설정' (캡처 중엔 '캡처중..', 캡처 직후엔 '저장됨')
         val b = chipMain ?: return
@@ -673,41 +687,23 @@ class OverlayService : Service() {
         mainBtn.minWidth = dp(76)
         box.addView(mainBtn, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-        // 마지막으로 인식된 보스 이름 + 그 아래 지금 배속 (작은 글씨 두 줄) — v5.7: 버튼이 흐려져도 이 글자는 또렷하게.
-        // 버튼과 같은 창이라 버튼을 옮기면 같이 움직인다. 긴 이름은 끝을 '…' 로 줄여 칸을 넘지 않게.
-        val tagBox = LinearLayout(uiCtx).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(dp(4), dp(1), dp(4), dp(2))
+        // v5.8: 마지막으로 인식된 보스 이름 + 지금 배속을 한 줄로 ('콜디스트, 2배') — 버튼이 흐려져도 이 글자는 또렷하게.
+        // 버튼과 같은 창이라 버튼을 옮기면 같이 움직인다. 이름이 길면 줄이지 않고 전체가 옆으로 넓어진다.
+        val tag = TextView(uiCtx).apply {
+            setSingleLine(true)
+            setTextColor(Color.WHITE)
+            setTypeface(typeface, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            setShadowLayer(dp(2).toFloat(), 0f, 0f, Color.BLACK)
+            setPadding(dp(6), dp(1), dp(6), dp(2))
             background = GradientDrawable().apply {
                 cornerRadius = dp(8).toFloat()
                 setColor(Color.parseColor("#66000000"))
             }
             visibility = View.GONE
         }
-        val modeTag = TextView(uiCtx).apply {
-            setSingleLine(true)
-            ellipsize = android.text.TextUtils.TruncateAt.END
-            maxWidth = dp(120)
-            setTextColor(Color.parseColor("#FFFFFFFF"))
-            setTypeface(typeface, Typeface.BOLD)
-            gravity = Gravity.CENTER
-            setShadowLayer(dp(2).toFloat(), 0f, 0f, Color.BLACK)
-            visibility = View.GONE
-        }
-        val speedTag = TextView(uiCtx).apply {
-            setSingleLine(true)
-            setTypeface(typeface, Typeface.BOLD)
-            gravity = Gravity.CENTER
-            setShadowLayer(dp(2).toFloat(), 0f, 0f, Color.BLACK)
-            visibility = View.GONE
-        }
-        chipModeTag = modeTag; chipSpeedTag = speedTag; chipTagBox = tagBox
-        tagBox.addView(modeTag, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-        tagBox.addView(speedTag, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-        box.addView(tagBox, LinearLayout.LayoutParams(
+        chipTag = tag; chipTagKey = ""
+        box.addView(tag, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).also { it.topMargin = dp(2) })
 
         val menu = LinearLayout(uiCtx).apply {
@@ -731,6 +727,7 @@ class OverlayService : Service() {
             }
         }
         val startBtn = menuBtn("시작", "#E616A085") { startFromOverlay() }
+        // v5.8: [일시정지] 는 메인 화면으로 옮겼다 — 메인 화면 체크로 이 메뉴에도 다시 넣을 수 있다
         val pauseBtn = menuBtn("일시정지", "#E67F8C8D") { togglePause() }
         val capBtn = menuBtn("보스캡처", "#E62980B9") { takeSnapshot() }
         val resetBtn = menuBtn("보스리셋", "#E6D35400") { resetBosses() }
@@ -744,6 +741,12 @@ class OverlayService : Service() {
         // [인식위치] — 보스를 찾는 네모(전체보스·시공보스)를 게임 화면에서 보고 옮기고 크기를 바꾼다 (v3.6)
         val zoneBtn = menuBtn("인식위치", "#E6119DA4") { toggleZoneEdit() }
         menuZone = zoneBtn
+        // v5.8: [2배속고정] ⇄ [자동배속] — 지금 상태가 글자로 보이고, 누르면 바뀐다 (메인 화면 배속 버튼과 같은 기능)
+        val speedBtn = menuBtn("2배속고정", "#E616A085") { toggleSpeedLock() }
+        // v5.8: [캡처함] · [저장보스] — 메인 화면에서 체크하면 나온다 (처음에는 꺼져 있음)
+        val snapsBtn = menuBtn("캡처함", "#E616A085") { openScreen(SnapsActivity::class.java) }
+        val galleryBtn = menuBtn("저장보스", "#E62980B9") { openScreen(GalleryActivity::class.java) }
+        menuSpeed = speedBtn; menuSnaps = snapsBtn; menuGallery = galleryBtn
         val items = listOf(
             startBtn, pauseBtn, capBtn,
             menuBtn("위치조절", "#E616A085") { if (editing) finishEditStep() else startEditing() },
@@ -751,7 +754,10 @@ class OverlayService : Service() {
             resetBtn,
             misfireBtn,
             modeBtn,
+            speedBtn,
             voiceBtn,
+            snapsBtn,
+            galleryBtn,
             menuBtn("홈앱이동", "#E68E44AD") { openHome() },
             menuBtn("종료", "#E6C0392B") { exitApp() }
         )
@@ -796,15 +802,18 @@ class OverlayService : Service() {
                 MotionEvent.ACTION_MOVE -> {
                     if (kotlin.math.abs(ev.rawX - sx) + kotlin.math.abs(ev.rawY - sy) > dp(10)) moved = true
                     if (moved) {
+                        chipDragging = true
                         lp.x = ox + (ev.rawX - sx).toInt(); lp.y = oy + (ev.rawY - sy).toInt()
                         try { wm?.updateViewLayout(box, lp) } catch (_: Exception) {}
                     }
                     true
                 }
                 MotionEvent.ACTION_UP -> {
+                    chipDragging = false
                     if (moved) {
                         val first = !Prefs.chipMoved(this)
-                        Prefs.setChipPos(this, lp.x, lp.y)
+                        // v5.8: 버튼 왼쪽 자리로 저장한다 (아래 글자 폭과 상관없이 버튼이 늘 같은 자리에 나오게)
+                        Prefs.setChipPos(this, lp.x + mainBtn.left, lp.y)
                         // 처음 한 번 옮기면 강조를 끄고 평소 모양으로
                         if (first) { Prefs.setChipMoved(this, true); applyChipHighlight(false) }
                     } else {
@@ -815,8 +824,23 @@ class OverlayService : Service() {
                     wakeChip()
                     true
                 }
-                MotionEvent.ACTION_CANCEL -> true
+                MotionEvent.ACTION_CANCEL -> { chipDragging = false; true }
                 else -> false
+            }
+        }
+        // v5.8: 아래 한 줄 글자(보스이름, 배속)나 메뉴 때문에 창 폭이 바뀌면, 버튼이 제자리에 있도록 창을 옆으로 맞춘다
+        chipBtnLeft = -1
+        box.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            val nl = mainBtn.left
+            val old = chipBtnLeft
+            chipBtnLeft = nl
+            if (old < 0 || nl == old || chipDragging) return@addOnLayoutChangeListener
+            val d = old - nl
+            box.post {
+                val lp = chipLp ?: return@post
+                if (chip !== box) return@post
+                lp.x += d
+                try { wm?.updateViewLayout(box, lp) } catch (_: Exception) {}
             }
         }
         try { wm?.addView(box, chipLp) } catch (e: Exception) {
@@ -872,20 +896,44 @@ class OverlayService : Service() {
     private var menuVoice: TextView? = null
     private var menuMode: TextView? = null
     private var menuMisfire: TextView? = null
+    private var menuSpeed: TextView? = null
+    private var menuSnaps: TextView? = null
+    private var menuGallery: TextView? = null
 
     /**
-     * 감시 상태에 맞게 메뉴를 바꾼다.
-     *   감시 중  → 일시정지(재개) · 보스캡처 · 위치조절 · 보스리셋 · 음성만(사진표시) · 홈앱이동 · 종료
-     *   멈춤     → 시작 · 위치조절 · 음성만(사진표시) · 홈앱이동 · 종료
+     * 감시 상태와 메인 화면의 '[보스설정] 메뉴 버튼' 체크에 맞게 메뉴를 바꾼다 (v5.8).
+     *   항상     → 위치조절 · 홈앱이동 · 종료 (멈춤이면 맨 위에 시작)
+     *   체크한 것 → 보스캡처 · 인식위치 · 보스리셋 · 오인식 · 태초/침공 · 배속 · 음성만 · (일시정지 · 캡처함 · 저장보스)
+     *   일시정지 중이면 [재개] 는 체크와 상관없이 보인다. [음성만] 을 눌러 둔 동안에도 [사진표시] 는 보인다.
      */
     private fun refreshMenu() {
         val run = Bus.running
-        menuStart?.visibility = if (run) View.GONE else View.VISIBLE
-        menuPause?.visibility = if (run) View.VISIBLE else View.GONE
-        menuCapture?.visibility = if (run) View.VISIBLE else View.GONE
-        menuReset?.visibility = if (run) View.VISIBLE else View.GONE
-        menuMode?.visibility = if (run) View.VISIBLE else View.GONE
-        menuMisfire?.visibility = if (run && Bus.activated.isNotEmpty()) View.VISIBLE else View.GONE
+        fun on(k: String) = Prefs.menuBtnOn(this, k)
+        fun vis(b: View?, show: Boolean) {
+            val v = if (show) View.VISIBLE else View.GONE
+            if (b != null && b.visibility != v) b.visibility = v
+        }
+        vis(menuStart, !run)
+        vis(menuPause, run && (on("pause") || Bus.paused))
+        vis(menuCapture, run && on("capture"))
+        vis(menuZone, on("zone") || zoneView != null)
+        vis(menuReset, run && on("reset"))
+        vis(menuMode, run && on("mode"))
+        vis(menuMisfire, run && Bus.activated.isNotEmpty() && on("misfire"))
+        vis(menuSpeed, on("speed"))
+        vis(menuVoice, on("voice") || Prefs.voiceOnly(this))
+        vis(menuSnaps, on("snaps"))
+        vis(menuGallery, on("gallery"))
+        // [2배속고정] / [자동배속] — 지금 상태 (메인 화면 배속 버튼과 같은 색)
+        menuSpeed?.let { b ->
+            val locked = Prefs.speedLock(this)
+            val t = if (locked) "2배속고정" else "자동배속"
+            if (b.text != t) {
+                b.text = t
+                (b.background as? GradientDrawable)?.setColor(
+                    Color.parseColor(if (locked) "#E616A085" else "#E69B59B6"))
+            }
+        }
         // [태초] / [침공] — 지금 모드 이름이 보이고, 누르면 반대 모드로 바뀐다
         menuMode?.let { b ->
             val inv = Bus.mode == tv.gapja.monitor.core.GameMode.INVASION
@@ -951,7 +999,37 @@ class OverlayService : Service() {
         CaptureService.send(this, if (pausing) CaptureService.ACTION_PAUSE else CaptureService.ACTION_RESUME)
         Bus.paused = pausing
         refreshMenu()
+        Bus.settingsChanged()   // 메인 화면의 [일시정지]/[재개] 글자도 맞춘다
         Toast.makeText(this, if (pausing) "인식을 잠시 멈췄습니다" else "인식을 다시 시작합니다", Toast.LENGTH_SHORT).show()
+    }
+
+    /** [2배속고정] ⇄ [자동배속] (v5.8) — 메인 화면 배속 버튼과 같은 기능 */
+    private fun toggleSpeedLock() {
+        val locked = !Prefs.speedLock(this)
+        Prefs.setSpeedLock(this, locked)
+        Bus.log(if (locked)
+            "🔒 [배속 고정] 태초는 2배속, 침공은 앞 ${PcDefaults.INVASION_EARLY_2X_PCT}% 만 2배속으로 계산합니다."
+            else "🔓 [배속 자동 인식] 게임의 ▶x2 버튼 색(초록 = 2배속, 회색 = 1배속)을 읽어서 계산합니다.")
+        Toast.makeText(this,
+            if (locked) "2배속고정 — 배속을 정해진 대로 계산합니다" else "자동배속 — 게임의 배속 버튼을 읽어서 계산합니다",
+            Toast.LENGTH_SHORT).show()
+        Bus.settingsChanged()
+    }
+
+    /** [캡처함] · [저장보스] — 앱 화면을 연다 (게임이 다른 화면(뮤뮤 탭)에 있으면 그 화면에) (v5.8) */
+    private fun openScreen(cls: Class<*>) {
+        if (editing) setEditing(false)
+        try {
+            val it = Intent(this, cls).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            val opened = if (shownDisplay > 0) try {
+                startActivity(it, android.app.ActivityOptions.makeBasic()
+                    .setLaunchDisplayId(shownDisplay).toBundle()); true
+            } catch (_: Exception) { false } else false
+            if (!opened) startActivity(it)
+        } catch (e: Exception) {
+            Bus.log("⚠️ 화면을 열지 못했습니다: ${e.message}")
+            Toast.makeText(this, "화면을 열지 못했습니다", Toast.LENGTH_SHORT).show()
+        }
     }
 
     /** 버튼 크기를 설정값에 맞춘다 (보스설정 → 위치조절 → 버튼 크기) */
@@ -965,9 +1043,7 @@ class OverlayService : Service() {
             setPadding((dp(12) * k).toInt(), (dp(7) * k).toInt(), (dp(12) * k).toInt(), (dp(7) * k).toInt())
             minWidth = (dp(76) * k).toInt()
         }
-        chipModeTag?.textSize = 10f * k
-        chipSpeedTag?.textSize = 11f * k
-        chipModeTag?.maxWidth = (dp(120) * k).toInt()
+        chipTag?.textSize = 10.5f * k
         for (b in chipMenuBtns) {
             b.textSize = 13f * k
             b.setPadding((dp(10) * k).toInt(), (dp(8) * k).toInt(), (dp(10) * k).toInt(), (dp(8) * k).toInt())
@@ -1119,7 +1195,7 @@ class OverlayService : Service() {
         // v5.6: 위치조절을 시작하면 화면 아래에 [✔ 완료 (저장)] [세부설정] 만 나온다.
         //       세부설정 창은 [세부설정] 을 눌러야 열리고, 그 안의 [닫기] 로 세부설정만 닫는다.
         if (on) showEditBar() else { hidePanel(); hideEditBar() }
-        if (!on && previewOnly && strip != null) startPreviewFade()
+        if (!on && previewOnly && strip != null && !Prefs.wheelStyle(this)) startPreviewFade()
         render()
     }
 
@@ -1175,6 +1251,28 @@ class OverlayService : Service() {
         }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
             .also { it.bottomMargin = dp(3) })
 
+        // v5.8: 보스 사진 스타일 — 회전(가운데 큰 원) / 기존(사진 줄). 스타일마다 아래 설정 칸이 달라서 바꾸면 창을 다시 그린다
+        val wheelOn = Prefs.wheelStyle(this)
+        fun pickBtn(t: String, sel: Boolean, onClick: () -> Unit) = Button(uiCtx).apply {
+            text = t; setTextColor(Color.WHITE); isAllCaps = false; textSize = 12f
+            minHeight = 0; minimumHeight = 0; minWidth = 0; minimumWidth = 0; setPadding(0, 0, 0, 0)
+            setBackgroundColor(Color.parseColor(if (sel) "#1ABC9C" else "#3C4B5A"))
+            setOnClickListener { onClick() }
+        }
+        val styleRow = LinearLayout(uiCtx).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        styleRow.addView(label("스타일  "))
+        for ((t, st) in listOf("회전 스타일" to Prefs.STYLE_WHEEL, "기존 (사진 줄)" to Prefs.STYLE_STRIP)) {
+            styleRow.addView(pickBtn(t, Prefs.bossStyle(this) == st) {
+                if (Prefs.bossStyle(this) != st) {
+                    Prefs.setBossStyle(this, st)
+                    render()
+                    main.post { if (panel != null) { hidePanel(fast = true); showPanel() } }
+                }
+            }, LinearLayout.LayoutParams(0, dp(32), 1f).also { it.setMargins(dp(3), 0, dp(3), 0) })
+        }
+        box.addView(styleRow, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            .also { it.bottomMargin = dp(3) })
+
         // 보스흐림설정 — 보스 사진(남은 보스 4마리 포함)이 보이는 정도. 100% = 또렷하게
         val dimLabel = label("")
         fun syncDim() {
@@ -1220,60 +1318,98 @@ class OverlayService : Service() {
             })
         })
 
-        // 배치
-        val row = LinearLayout(uiCtx).apply { orientation = LinearLayout.HORIZONTAL }
-        row.addView(label("배치  "))
-        val hBtn = Button(uiCtx); val vBtn = Button(uiCtx)
-        fun syncLayoutBtns() {
-            val vert = Prefs.overlayVertical(this)
-            vBtn.setBackgroundColor(Color.parseColor(if (vert) "#1ABC9C" else "#3C4B5A"))
-            hBtn.setBackgroundColor(Color.parseColor(if (!vert) "#1ABC9C" else "#3C4B5A"))
-        }
-        for ((b, t, vert) in listOf(Triple(hBtn, "가로", false), Triple(vBtn, "세로", true))) {
-            b.text = t; b.setTextColor(Color.WHITE); b.isAllCaps = false; b.textSize = 12f
-            b.minHeight = 0; b.minimumHeight = 0; b.setPadding(0, 0, 0, 0)
-            b.setOnClickListener {
-                Prefs.setOverlayVertical(this, vert)
-                Prefs.setOverlayLengthDp(this, 0)   // 방향이 바뀌면 길이는 화면 끝까지로 되돌린다
-                syncLayoutBtns(); render()
+        if (wheelOn) {
+            // v5.8 회전 스타일: 위·아래 칸 수 (4~6) · 가운데 사진 크기
+            val slotRow = LinearLayout(uiCtx).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            slotRow.addView(label("위·아래 칸  "))
+            val slotBtns = ArrayList<Pair<Int, Button>>()
+            fun syncSlots() {
+                val n = Prefs.wheelSlots(this)
+                for ((k, b) in slotBtns) b.setBackgroundColor(Color.parseColor(if (k == n) "#1ABC9C" else "#3C4B5A"))
             }
-            row.addView(b, LinearLayout.LayoutParams(0, dp(32), 1f).also { it.setMargins(dp(3), 0, dp(3), 0) })
-        }
-        syncLayoutBtns()
-        box.addView(row)
-
-        // 최대 크기 — 점으로 조절할 때와 똑같이, 줄바꿈 없이 크기만 바꾼다
-        val sizeLabel = label("")
-        fun syncSize() { sizeLabel.text = "사진 최대 크기: ${Prefs.overlayMaxDp(this)}dp" }
-        syncSize()
-        box.addView(sizeLabel)
-        box.addView(SeekBar(uiCtx).apply {
-            setPadding(dp(10), dp(3), dp(10), dp(3))
-            setMax(160 - 20)
-            setProgress(Prefs.overlayMaxDp(this@OverlayService) - 20)
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(s: SeekBar?, p: Int, u: Boolean) {
-                    if (!u) return
-                    // 한 줄이 화면 밖으로 나가지 않는 크기까지만 키운다
-                    val fit = strip?.let { sv -> max(dp(20), maxStripD(sv)) } ?: dp(160)
-                    val dens = resources.displayMetrics.density
-                    val wantDp = p + 20
-                    val useDp = if (dp(wantDp) > fit) max(20, (fit / dens).toInt()) else wantDp
-                    if (useDp != wantDp) s?.progress = useDp - 20
-                    val dd = dp(useDp)
-                    // 한 줄에 놓인 사진 수가 그대로이도록 줄 길이도 같이 맞춘다
-                    strip?.let { sv ->
-                        val per = sv.linesPerRow()
-                        val len = per * dd + (per - 1) * sv.gapPx()
-                        Prefs.setOverlayLengthDp(this@OverlayService,
-                            kotlin.math.ceil(len / dens).toInt() + 1)
+            for (n in 4..6) {
+                val b = pickBtn("${n}칸", false) { Prefs.setWheelSlots(this, n); syncSlots(); render() }
+                slotBtns.add(n to b)
+                slotRow.addView(b, LinearLayout.LayoutParams(0, dp(32), 1f).also { it.setMargins(dp(3), 0, dp(3), 0) })
+            }
+            syncSlots()
+            box.addView(slotRow)
+            val wLabel = label("")
+            fun syncW() { wLabel.text = "가운데 사진 크기: ${Prefs.wheelSizeDp(this)}dp" }
+            syncW()
+            box.addView(wLabel)
+            box.addView(SeekBar(uiCtx).apply {
+                setPadding(dp(10), dp(3), dp(10), dp(3))
+                setMax(Prefs.WHEEL_MAX_DP - Prefs.WHEEL_MIN_DP)
+                setProgress(Prefs.wheelSizeDp(this@OverlayService) - Prefs.WHEEL_MIN_DP)
+                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(s: SeekBar?, p: Int, u: Boolean) {
+                        if (!u) return
+                        Prefs.setWheelSizeDp(this@OverlayService, p + Prefs.WHEEL_MIN_DP); syncW(); render()
                     }
-                    Prefs.setOverlayMaxDp(this@OverlayService, useDp); syncSize(); render()
-                }
-                override fun onStartTrackingTouch(s: SeekBar?) {}
-                override fun onStopTrackingTouch(s: SeekBar?) {}
+                    override fun onStartTrackingTouch(s: SeekBar?) {}
+                    override fun onStopTrackingTouch(s: SeekBar?) {}
+                })
             })
-        })
+            box.addView(label("가운데 큰 원을 끌면 이동 · 파란 점을 끌면 크기").apply {
+                textSize = 10f; setTypeface(typeface, Typeface.NORMAL); setTextColor(Color.parseColor("#FF8C9BA6"))
+            })
+        } else {
+            // 배치
+            val row = LinearLayout(uiCtx).apply { orientation = LinearLayout.HORIZONTAL }
+            row.addView(label("배치  "))
+            val hBtn = Button(uiCtx); val vBtn = Button(uiCtx)
+            fun syncLayoutBtns() {
+                val vert = Prefs.overlayVertical(this)
+                vBtn.setBackgroundColor(Color.parseColor(if (vert) "#1ABC9C" else "#3C4B5A"))
+                hBtn.setBackgroundColor(Color.parseColor(if (!vert) "#1ABC9C" else "#3C4B5A"))
+            }
+            for ((b, t, vert) in listOf(Triple(hBtn, "가로", false), Triple(vBtn, "세로", true))) {
+                b.text = t; b.setTextColor(Color.WHITE); b.isAllCaps = false; b.textSize = 12f
+                b.minHeight = 0; b.minimumHeight = 0; b.setPadding(0, 0, 0, 0)
+                b.setOnClickListener {
+                    Prefs.setOverlayVertical(this, vert)
+                    Prefs.setOverlayLengthDp(this, 0)   // 방향이 바뀌면 길이는 화면 끝까지로 되돌린다
+                    syncLayoutBtns(); render()
+                }
+                row.addView(b, LinearLayout.LayoutParams(0, dp(32), 1f).also { it.setMargins(dp(3), 0, dp(3), 0) })
+            }
+            syncLayoutBtns()
+            box.addView(row)
+
+            // 최대 크기 — 점으로 조절할 때와 똑같이, 줄바꿈 없이 크기만 바꾼다
+            val sizeLabel = label("")
+            fun syncSize() { sizeLabel.text = "사진 최대 크기: ${Prefs.overlayMaxDp(this)}dp" }
+            syncSize()
+            box.addView(sizeLabel)
+            box.addView(SeekBar(uiCtx).apply {
+                setPadding(dp(10), dp(3), dp(10), dp(3))
+                setMax(160 - 20)
+                setProgress(Prefs.overlayMaxDp(this@OverlayService) - 20)
+                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(s: SeekBar?, p: Int, u: Boolean) {
+                        if (!u) return
+                        // 한 줄이 화면 밖으로 나가지 않는 크기까지만 키운다
+                        val fit = strip?.let { sv -> max(dp(20), maxStripD(sv)) } ?: dp(160)
+                        val dens = resources.displayMetrics.density
+                        val wantDp = p + 20
+                        val useDp = if (dp(wantDp) > fit) max(20, (fit / dens).toInt()) else wantDp
+                        if (useDp != wantDp) s?.progress = useDp - 20
+                        val dd = dp(useDp)
+                        // 한 줄에 놓인 사진 수가 그대로이도록 줄 길이도 같이 맞춘다
+                        strip?.let { sv ->
+                            val per = sv.linesPerRow()
+                            val len = per * dd + (per - 1) * sv.gapPx()
+                            Prefs.setOverlayLengthDp(this@OverlayService,
+                                kotlin.math.ceil(len / dens).toInt() + 1)
+                        }
+                        Prefs.setOverlayMaxDp(this@OverlayService, useDp); syncSize(); render()
+                    }
+                    override fun onStartTrackingTouch(s: SeekBar?) {}
+                    override fun onStopTrackingTouch(s: SeekBar?) {}
+                })
+            })
+        }
 
         fun check(t: String, get: () -> Boolean, set: (Boolean) -> Unit) = CheckBox(uiCtx).apply {
             text = t; setTextColor(Color.WHITE); textSize = 12f
@@ -1282,35 +1418,20 @@ class OverlayService : Service() {
             setOnCheckedChangeListener { _, v -> set(v); render() }
         }
         box.addView(check("보스 사진 전체 표시", { Prefs.overlayShowAll(this) }) { Prefs.setOverlayShowAll(this, it) })
-        box.addView(check("침공 특수보스 사진 표시", { Prefs.showSpecial(this) }) { Prefs.setShowSpecial(this, it) })
-        box.addView(check("자동 축소 (보스가 늘면 줄여서 다 보이게)", { Prefs.autoShrink(this) }) { Prefs.setAutoShrink(this, it) })
-        box.addView(check("사진 터치 통과 (사진 위도 게임이 눌림 · 대신 이동은 여기서만)", { Prefs.stripPassThrough(this) }) {
-            Prefs.setStripPassThrough(this, it)
-        })
+        if (!wheelOn) {
+            // 기존 스타일(사진 줄) 전용 — 회전 스타일은 지금 시공보스를 늘 보여 주고, 터치는 늘 통과한다
+            box.addView(check("침공 특수보스 사진 표시", { Prefs.showSpecial(this) }) { Prefs.setShowSpecial(this, it) })
+            box.addView(check("자동 축소 (보스가 늘면 줄여서 다 보이게)", { Prefs.autoShrink(this) }) { Prefs.setAutoShrink(this, it) })
+            box.addView(check("사진 터치 통과 (사진 위도 게임이 눌림 · 대신 이동은 여기서만)", { Prefs.stripPassThrough(this) }) {
+                Prefs.setStripPassThrough(this, it)
+            })
+        }
         box.addView(check("남은 보스 4마리 예측 (70R 보스 후 화면·음성)", { Prefs.remainEnabled(this) }) {
             Prefs.setRemainEnabled(this, it)
         })
         box.addView(check("태초 80R 확정 안내 (60R 보스 5초 후 화면·음성)", { Prefs.normal80Enabled(this) }) {
             Prefs.setNormal80Enabled(this, it)
         })
-        // v5.7: 게임 배속 버튼 둘레 1X/2X 표시 (배속 자동일 때) + 자리 자동
-        val markRow = LinearLayout(uiCtx).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        markRow.addView(check("배속 표시 1X·2X (배속 자동일 때)", { Prefs.speedMarkOn(this) }) { Prefs.setSpeedMarkOn(this, it) },
-            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        markRow.addView(TextView(uiCtx).apply {
-            text = "자리 자동"
-            setTextColor(Color.WHITE); textSize = 11f
-            gravity = Gravity.CENTER
-            setPadding(dp(8), dp(4), dp(8), dp(4))
-            background = GradientDrawable().apply { cornerRadius = dp(8).toFloat(); setColor(Color.parseColor("#FF34495E")) }
-            setOnClickListener {
-                Prefs.setSpeedMarkPos(this@OverlayService, null, markLandscape())
-                Prefs.setSpeedMarkScale(this@OverlayService, 1f)
-                render()
-                Toast.makeText(this@OverlayService, "1X·2X 표시를 게임 배속 버튼 자리 · 처음 크기로 되돌렸습니다", Toast.LENGTH_SHORT).show()
-            }
-        })
-        box.addView(markRow)
         // v5.3: 능력치 창 보이기 · 능력치별 음성 사용
         box.addView(check("능력치 화면 보이기 (방깍·공증·공속·마법회복)", { Prefs.statShow(this) }) {
             Prefs.setStatShow(this, it)
@@ -1499,9 +1620,9 @@ class OverlayService : Service() {
         again(zoneView, zoneLp)
         again(remain, remainLp)
         again(statView, statLp)
-        again(mark, markLp)
         again(panel, panelLp)
         again(strip, stripLp)
+        again(wheel, wheelLp)
         again(chip, chipLp)
         again(editBar, editBarLp)   // v5.6: [✔ 완료 (저장)] [세부설정] 은 맨 위
     }
@@ -1909,7 +2030,7 @@ class OverlayService : Service() {
         syncStripToGameArea()
         syncRemain()
         syncStat()
-        syncMark()
+        syncWheel()
         val v = strip ?: return
         val lp = stripLp ?: return
         // [음성만] 이면 보스 사진을 숨긴다 (위치조절 중에는 예시를 보여 준다)
@@ -1958,7 +2079,8 @@ class OverlayService : Service() {
             }
             wrapShift = newShift
         }
-        v.visibility = if ((items.isEmpty() || !showAll) && !showPreview) View.GONE else View.VISIBLE
+        // v5.8: 회전 스타일이면 사진 줄은 숨긴다
+        v.visibility = if (Prefs.wheelStyle(this) || ((items.isEmpty() || !showAll) && !showPreview)) View.GONE else View.VISIBLE
         applyBossOpacity()
         try { wm?.updateViewLayout(v, lp) } catch (_: Exception) {}
     }
@@ -1970,6 +2092,7 @@ class OverlayService : Service() {
         if (!fadingPreview) strip?.let { if (it.alpha != a) it.alpha = a }
         remain?.let { if (!remainFadeRunning && it.alpha != a) it.alpha = a }
         statView?.let { if (!statFadeRunning && it.alpha != a) it.alpha = a }
+        wheel?.let { if (it.alpha != a) it.alpha = a }
     }
 
     // ── 남은 보스 4마리 (80R 예상) 창 ───────────────────────────────
@@ -2364,166 +2487,196 @@ class OverlayService : Service() {
         }
     }
 
-    // ── v5.7: 게임 배속 버튼 둘레 1X / 2X 표시 ─────────────────────────────
-    //   • 배속 자동일 때만. 첫 보스가 인식되면 나타나고 10초 뒤 부드럽게 사라진다 (창은 남아 있음, 손가락은 통과).
-    //   • 배속이 바뀌면(게임 버튼을 누르면) 다시 10초 나타난다 — 누른 것은 화면에서 버튼 색·그림자로 알아챈다.
-    //   • 가운데는 비워 둔다: 게임 버튼을 덮으면 화면에서 배속을 못 읽는다.
-    //   • 위치조절 중에는 계속 보이고, 끌면 이동 · 오른쪽 아래 점을 끌면 크기. [세부설정 → 자리 자동] 으로 되돌림.
-    private var mark: SpeedMarkView? = null
-    private var markLp: WindowManager.LayoutParams? = null
-    /** 이번 판에 첫 보스 뒤 한 번 보여 줬는지 */
-    private var markGameSeen = false
-    private var markLastSpeed = 0
-    /** 위치조절 때문에 계속 보이는 중인지 */
-    private var markHeld = false
-    private val markHideRunnable = Runnable {
-        mark?.let { it.animate().cancel(); it.animate().alpha(0f).setDuration(MARK_FADE_MS).start() }
+    // ── v5.8: 회전 스타일 보스 사진 ─────────────────────────────────────────
+    //
+    //   • 지금 보스 = 가운데 큰 원 (초록 테두리). 지난 보스는 위로 한 칸씩 올라가며 작아지고 흐려진다.
+    //   • 4번째 보스부터 위·아래 개수를 맞추려고, 오래된 보스가 돌아서 아래쪽에서 나타나 올라온다.
+    //   • 가운데 바로 아래: 80R 예상(침공 · 4마리를 알릴 때 가장 확률이 높은 보스) / 80R 확정(태초), 그 아래 지금 시공보스.
+    //   • 평소에는 손가락이 통과한다 (게임을 가리지 않음). [위치조절] 중에만 끌어서 옮기고 파란 점으로 크기를 바꾼다.
+    //   • 판이 끝나면 아래 원부터 위로 차례차례 흐려지며 사라진다.
+    //   • 자리 · 크기는 모드(태초/침공)마다, 자리는 세로/가로 화면마다 따로 기억한다.
+    private var wheel: BossWheelView? = null
+    private var wheelLp: WindowManager.LayoutParams? = null
+    /** 위치조절에서 크기 점을 끄는 동안의 지름(px) — 0 이하면 저장값 */
+    private var wheelLiveD = -1f
+
+    private fun wheelD(): Float = if (wheelLiveD > 0f) wheelLiveD else dp(Prefs.wheelSizeDp(this)).toFloat()
+
+    /** 가운데 큰 원 자리 (px) — 저장값이 없으면 게임 화면 오른쪽 끝, 위에서 40% */
+    private fun wheelCenter(): Pair<Float, Float> {
+        val (sw, sh) = screenSize()
+        Prefs.wheelPos(this, sw > sh)?.let { return Pair(it[0] * sw, it[1] * sh) }
+        val right = Bus.gameArea?.let { it[1] * sw } ?: sw.toFloat()
+        return Pair(right - wheelD() / 2f - dp(14), sh * 0.40f)
     }
 
-    private fun markLandscape(): Boolean { val (sw, sh) = realSize(); return sw > sh }
+    private fun wheelFlags(): Int = if (editing) editFlags else normalFlags
 
-    private fun markFlags(): Int = (if (editing) editFlags else normalFlags) or
-            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+    /** 평소엔 손가락 통과 — 일반 오버레이는 Android 12 부터 0.8 이하여야 아래(게임)로 터치가 간다 */
+    private fun wheelWinAlpha(): Float = if (editing || useA11yWin) 1f else 0.8f
 
-    private fun markWinAlpha(): Float = if (editing || useA11yWin) 1f else 0.8f
-
-    /** 게임 배속 버튼 자리 (화면 px): [가운데 x, 가운데 y, 버튼 반지름] — 손으로 옮겼으면 그 자리 */
-    private fun markGeometry(): FloatArray {
-        val (sw, sh) = realSize()
-        val land = sw > sh
-        val b = Prefs.speedBtnAuto(this, land) ?: defaultSpeedBtn(land)
-        var cx = b[0] * sw; var cy = b[1] * sh
-        val r = (b[2] * sw).coerceAtLeast(dp(10).toFloat())
-        Prefs.speedMarkPos(this, land)?.let { cx = it[0] * sw; cy = it[1] * sh }
-        return floatArrayOf(cx, cy, r)
+    /** 창 크기 — 가운데 원 지름과 위·아래 칸 수로 정한다 (나타나고 사라지는 움직임이 잘리지 않게 여유를 둔다) */
+    private fun wheelWinSize(d: Float): Pair<Int, Int> {
+        val w = (d + dp(30)).roundToInt()
+        val h = (2f * (BossWheelView.reach(d, Prefs.wheelSlots(this)) + d * 0.3f) + dp(24)).roundToInt()
+        return w to h
     }
 
-    /** 아직 화면에서 못 찾았을 때: 뮤뮤 1080×1920 영상에서 잰 자리 (게임 화면 가로 861 · 세로 1527 · 반지름 45) */
-    private fun defaultSpeedBtn(land: Boolean): FloatArray {
-        val ga = Bus.gameArea
-        val x0 = if (land && ga != null) ga[0] else 0f
-        val x1 = if (land && ga != null) ga[1] else 1f
-        val gw = x1 - x0
-        return floatArrayOf(x0 + gw * 861f / 1080f, 1527f / 1920f, gw * 45f / 1080f)
-    }
-
-    private fun syncMark() {
-        val inGame = Bus.running && !Bus.paused && Bus.activated.isNotEmpty() && !Bus.lobby && !Prefs.speedLock(this)
-        // 위치조절 중에는 배속 고정이어도 자리를 맞출 수 있게 보여 준다
-        val want = Prefs.speedMarkOn(this) && !Bus.zoneEditing && !Bus.cropVisible && (editing || inGame)
-        if (Bus.activated.isEmpty() && !editing) markGameSeen = false
-        if (!want) { removeMark(fast = false); return }
-        var created = false
-        if (mark == null) { buildMark(); created = true }
-        val v = mark ?: return
-        layoutMark()
-        v.speed = Bus.speed
-        v.editing = editing
-        applyMarkTouchMode()
-        when {
-            editing -> showMark(hold = true)
-            markHeld -> { markHeld = false; main.removeCallbacks(markHideRunnable); main.postDelayed(markHideRunnable, MARK_AFTER_EDIT_MS) }
-            !markGameSeen -> { markGameSeen = true; markLastSpeed = Bus.speed; showMark() }
-            Bus.speed != markLastSpeed -> { markLastSpeed = Bus.speed; showMark() }
-        }
-        if (created) restack()
-    }
-
-    /** 보이게 하고, hold 가 아니면 10초 뒤 부드럽게 사라지게 한다 */
-    private fun showMark(hold: Boolean = false) {
-        val v = mark ?: return
-        main.removeCallbacks(markHideRunnable)
-        if (v.alpha < 1f) { v.animate().cancel(); v.animate().alpha(1f).setDuration(POPUP_FADE_IN_MS).start() }
-        markHeld = hold
-        if (!hold) main.postDelayed(markHideRunnable, MARK_SHOW_MS)
-    }
-
-    private fun applyMarkTouchMode() {
-        val lp = markLp ?: return
-        val f = markFlags(); val a = markWinAlpha()
+    private fun applyWheelTouchMode() {
+        val lp = wheelLp ?: return
+        val f = wheelFlags(); val a = wheelWinAlpha()
         if (lp.flags == f && lp.alpha == a) return
         lp.flags = f; lp.alpha = a
-        try { wm?.updateViewLayout(mark, lp) } catch (_: Exception) {}
+        try { wm?.updateViewLayout(wheel, lp) } catch (_: Exception) {}
     }
 
-    /** 창 크기·자리를 지금 값에 맞춘다 (창 가운데 = 게임 버튼 가운데) */
-    private fun layoutMark() {
-        val v = mark ?: return
-        val lp = markLp ?: return
-        val g = markGeometry()
-        val sc = Prefs.speedMarkScale(this)
-        v.btnR = g[2]; v.markScale = sc
-        val side = SpeedMarkView.sideFor(g[2], sc, resources.displayMetrics.density)
-        val x = (g[0] - side / 2f).roundToInt(); val y = (g[1] - side / 2f).roundToInt()
-        if (lp.width == side && lp.height == side && lp.x == x && lp.y == y) return
-        lp.width = side; lp.height = side; lp.x = x; lp.y = y
+    /** 창 크기 · 자리를 지금 값에 맞춘다 (창 가운데 = 가운데 큰 원 가운데) */
+    private fun layoutWheel() {
+        val v = wheel ?: return
+        val lp = wheelLp ?: return
+        val d = wheelD()
+        v.d0 = d
+        val (w, h) = wheelWinSize(d)
+        val (cx, cy) = wheelCenter()
+        val x = (cx - w / 2f).roundToInt(); val y = (cy - h / 2f).roundToInt()
+        if (lp.width == w && lp.height == h && lp.x == x && lp.y == y) return
+        lp.width = w; lp.height = h; lp.x = x; lp.y = y
         try { wm?.updateViewLayout(v, lp) } catch (_: Exception) {}
     }
 
-    @SuppressLint("ClickableViewAccessibility")
-    private fun buildMark() {
-        val v = SpeedMarkView(uiCtx).apply { alpha = 0f }
-        val g = markGeometry()
-        val sc = Prefs.speedMarkScale(this)
-        v.btnR = g[2]; v.markScale = sc; v.speed = Bus.speed
-        val side = SpeedMarkView.sideFor(g[2], sc, resources.displayMetrics.density)
-        val lp = WindowManager.LayoutParams(side, side, overlayType(), markFlags(), PixelFormat.TRANSLUCENT).apply {
-            gravity = Gravity.TOP or Gravity.START
-            x = (g[0] - side / 2f).roundToInt(); y = (g[1] - side / 2f).roundToInt()
-            alpha = markWinAlpha()
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P)
-                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+    /**
+     * 인식된 보스 순서 → 회전 스타일 자리.
+     *   • 메인보스는 나온 순서대로 10R, 20R … · 침공 히든보스는 '히든'
+     *   • 시공보스(침공특수보스)는 마지막으로 나온 1마리만 — 30R / 50R / 80R
+     *   • 80R 칸: 침공은 메인보스 7마리(70R)일 때 예상보스, 태초는 확정 보스(60R 보스 뒤 ~ 80R 보스 전)
+     */
+    private fun wheelPlanFor(order: List<String>, inv: Boolean, r80: String?, r80Confirmed: Boolean): List<WheelPlan.Slot> {
+        val mode = if (inv) GameMode.INVASION else GameMode.NORMAL
+        val ring = ArrayList<WheelPlan.Item>()
+        var special: WheelPlan.Item? = null
+        var mains = 0; var sps = 0
+        val seen = HashMap<String, Int>()
+        for (b in order) {
+            val n = (seen[b] ?: 0) + 1; seen[b] = n
+            val key = "$b#$n"
+            when {
+                BossCatalog.isSpecial(b) -> {
+                    sps++
+                    // 나온 차례(1·2·3번째)와 그때까지 메인보스 수 중 늦은 라운드 — 한 마리를 못 알아봐도 라운드가 맞게
+                    val byOrder = SPECIAL_ROUNDS[min(sps, SPECIAL_ROUNDS.size) - 1]
+                    val byMain = SPECIAL_ROUNDS.firstOrNull { it >= mains * 10 } ?: SPECIAL_ROUNDS.last()
+                    special = WheelPlan.Item(key, b, "${max(byOrder, byMain)}R 시공")
+                }
+                BossCatalog.isInvasionHidden(b, mode) -> ring.add(WheelPlan.Item(key, b, "히든"))
+                else -> { mains++; ring.add(WheelPlan.Item(key, b, "${mains * 10}R")) }
+            }
         }
-        // 위치조절 중에만: 끌면 이동, 오른쪽 아래 점을 끌면 크기 (굵기·이름표가 커지고 작아짐)
+        val r80Item = r80?.let { b ->
+            val showIt = if (r80Confirmed) !inv && mains in 6..7 else inv && mains == 7
+            if (showIt && b !in order) WheelPlan.Item("r80:$b", b, if (r80Confirmed) "80R 확정" else "80R 예상") else null
+        }
+        return WheelPlan.plan(ring, r80Item, special, Prefs.wheelSlots(this))
+    }
+
+    /** 위치조절 때 보여 줄 예시 — 칸이 다 차도록 (침공 70R · 태초 70R 무렵) */
+    private fun wheelSample(inv: Boolean): List<WheelPlan.Slot> =
+        if (inv) wheelPlanFor(listOf("그런트", "윔", "거대 전기로봇", "닥터", "샤먼", "매지션", "악마 모노폴리", "콜디스트", "사신"),
+            true, "쿨타임", false)
+        else wheelPlanFor(listOf("그런트", "윔", "나하투", "콜디스트", "샤먼", "반파이어", "매지션"), false, "블랑카", true)
+
+    private fun syncWheel() {
+        val styleOn = Prefs.wheelStyle(this)
+        val showPics = Prefs.overlayShowAll(this) && !Prefs.voiceOnly(this)
+        val real = Bus.activated
+        val want = styleOn && (editing || (showPics && real.isNotEmpty()))
+        if (!want) {
+            val v = wheel ?: return
+            if (v.sweeping) return
+            if (v.hasContent) {
+                // 판이 끝남 · 위치조절 끝(예시만 있었음) · 사진 숨김 → 아래 원부터 위로 흐려지며 사라진다
+                v.editing = false
+                applyWheelTouchMode()
+                v.sweepOut { if (wheel === v && !v.hasContent) removeWheel() }
+            } else removeWheel()
+            return
+        }
+        var created = false
+        if (wheel == null) { buildWheel(); created = true }
+        val v = wheel ?: return
+        v.editing = editing
+        layoutWheel()
+        val slots = if (editing) wheelSample(Prefs.layoutInv)
+            else wheelPlanFor(real, Bus.mode == GameMode.INVASION, Bus.wheel80, Bus.wheel80Confirmed)
+        v.update(slots)
+        applyWheelTouchMode()
+        if (created) { applyBossOpacity(); restack() }
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun buildWheel() {
+        val v = BossWheelView(uiCtx)
+        val d = wheelD()
+        v.d0 = d
+        val (w, h) = wheelWinSize(d)
+        val (cx, cy) = wheelCenter()
+        val lp = WindowManager.LayoutParams(w, h, overlayType(), wheelFlags(), PixelFormat.TRANSLUCENT).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = (cx - w / 2f).roundToInt(); y = (cy - h / 2f).roundToInt()
+            alpha = wheelWinAlpha()
+        }
+        // 위치조절 중에만: 끌면 이동, 파란 점을 끌면 크기 (오른쪽 아래로 끌면 커지고 왼쪽 위로 끌면 작아진다)
         var resizing = false
         var sx = 0f; var sy = 0f
-        var cx0 = 0f; var cy0 = 0f; var sc0 = 1f
+        var cx0 = 0f; var cy0 = 0f; var d0 = 0f
         v.setOnTouchListener { _, ev ->
             if (!editing) return@setOnTouchListener false
             when (ev.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     resizing = v.hitHandle(ev.x, ev.y)
                     sx = ev.rawX; sy = ev.rawY
-                    val gg = markGeometry(); cx0 = gg[0]; cy0 = gg[1]
-                    sc0 = Prefs.speedMarkScale(this)
+                    val c = wheelCenter(); cx0 = c.first; cy0 = c.second
+                    d0 = wheelD()
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
                     val dx = ev.rawX - sx; val dy = ev.rawY - sy
-                    val (sw, sh) = realSize()
                     if (resizing) {
-                        val r = max(1f, markGeometry()[2])
-                        val ns = (sc0 + (dx + dy) / 2f / (r * 1.2f)).coerceIn(0.6f, 2.5f)
-                        Prefs.setSpeedMarkScale(this, ns)
+                        wheelLiveD = (d0 + (dx + dy) * RESIZE_DAMPING)
+                            .coerceIn(dp(Prefs.WHEEL_MIN_DP).toFloat(), dp(Prefs.WHEEL_MAX_DP).toFloat())
                     } else {
+                        val (sw, sh) = screenSize()
                         val nx = (cx0 + dx).coerceIn(0f, sw.toFloat()); val ny = (cy0 + dy).coerceIn(0f, sh.toFloat())
-                        Prefs.setSpeedMarkPos(this, floatArrayOf(nx / sw, ny / sh), sw > sh)
+                        Prefs.setWheelPos(this, floatArrayOf(nx / sw, ny / sh), sw > sh)
                     }
-                    layoutMark()
+                    layoutWheel()
                     true
                 }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { resizing = false; true }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (resizing && wheelLiveD > 0f) {
+                        Prefs.setWheelSizeDp(this, (wheelLiveD / resources.displayMetrics.density).roundToInt())
+                        wheelLiveD = -1f
+                        layoutWheel()
+                        render()   // 세부설정 창의 크기 글자도 맞춘다
+                    }
+                    resizing = false
+                    true
+                }
                 else -> false
             }
         }
         try {
             wm?.addView(v, lp)
-            mark = v; markLp = lp
+            wheel = v; wheelLp = lp
         } catch (e: Exception) {
-            Bus.log("⚠️ 1X·2X 표시를 띄우지 못했습니다: ${e.javaClass.simpleName}")
+            Bus.log("⚠️ 회전 스타일 보스 사진을 띄우지 못했습니다: ${e.javaClass.simpleName}")
         }
     }
 
-    /** 1X/2X 표시를 뗀다 — 평소에는 부드럽게, fast 면 바로 */
-    private fun removeMark(fast: Boolean) {
-        main.removeCallbacks(markHideRunnable)
-        val v = mark ?: return
-        val lp = markLp
-        mark = null; markLp = null; markHeld = false
-        if (fast || v.alpha <= 0.01f) {
-            v.animate().cancel()
-            try { wm?.removeView(v) } catch (_: Exception) {}
-        } else fadeRemove(v, lp)
+    /** 회전 스타일 창을 뗀다 */
+    private fun removeWheel() {
+        val v = wheel ?: return
+        wheel = null; wheelLp = null; wheelLiveD = -1f
+        try { wm?.removeView(v) } catch (_: Exception) {}
     }
 
     private fun removeStat() {
@@ -2592,7 +2745,7 @@ class OverlayService : Service() {
         Bus.zoneEditing = false
         hidePanel(fast = true)
         hideEditBar(fast = true)
-        removeMark(fast = true)
+        removeWheel()
         try { if (remain != null) wm?.removeView(remain) } catch (_: Exception) {}
         try { if (statView != null) wm?.removeView(statView) } catch (_: Exception) {}
         statView = null
@@ -2606,10 +2759,10 @@ class OverlayService : Service() {
         /** v5.6: 팝업·설정창이 사라지는 시간 (부드럽게 흐려짐) / 나타나는 시간 */
         private const val POPUP_FADE_MS = 260L
         private const val POPUP_FADE_IN_MS = 160L
-        /** v5.7: 1X/2X 표시가 보이는 시간 · 사라지는 시간 · 위치조절을 끝낸 뒤 사라지기까지 */
-        private const val MARK_SHOW_MS = 10_000L
-        private const val MARK_FADE_MS = 700L
-        private const val MARK_AFTER_EDIT_MS = 2_000L
+        /** v5.8: [보스설정] 아래 '2배' 글자색 */
+        private val SPEED_GREEN = Color.parseColor("#FF2ECC71")
+        /** v5.8: 침공 시공보스(특수보스)가 나오는 라운드 */
+        private val SPECIAL_ROUNDS = listOf(30, 50, 80)
 
         /** 이 시간 동안 안 쓰면 [보스설정] 버튼을 흐리게 한다 */
         private const val IDLE_FADE_MS = 60_000L

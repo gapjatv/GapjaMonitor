@@ -61,6 +61,16 @@ class MainActivity : AppCompatActivity() {
     private var a11yOnBtn: Button? = null
     private var findGameBtn: Button? = null
     private var diagBtn: Button? = null
+    /** v5.8: 감시 중에만 보이는 [⏸ 일시정지] / [▶ 재개] */
+    private var pauseBtn: Button? = null
+    /** 배속 고정 ⇄ 자동 버튼 (게임 위 [보스설정] 에서 바꿔도 글자가 맞게) */
+    private var speedLockBtn: Button? = null
+    /** v5.8: 보스 사진 스타일 버튼 · 스타일별 설정 묶음 */
+    private var styleWheelBtn: Button? = null
+    private var styleStripBtn: Button? = null
+    private var wheelBox: LinearLayout? = null
+    private var stripBox: LinearLayout? = null
+    private val wheelSlotBtns = ArrayList<Pair<Int, Button>>()
 
     /**
      * 화면(디스플레이) 진단 — 뮤뮤처럼 탭마다 화면이 따로인 환경에서
@@ -479,6 +489,9 @@ class MainActivity : AppCompatActivity() {
         }
         col.addView(startBtn, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, dp(72)).also { it.setMargins(0, dp(12), 0, 0) })
+        // v5.8: 일시정지 · 재개 — 화면 공유는 그대로 두고 보스 인식만 잠깐 멈춘다 (감시 중에만 보인다)
+        pauseBtn = btn("", "#7F8C8D") { togglePause() }.also { it.visibility = View.GONE }
+        col.addView(pauseBtn!!)
         col.addView(row(
             btn("↩️ 되돌리기", "#7F8C8D") { CaptureService.send(this, CaptureService.ACTION_UNDO) },
             btn("🔄 판 종료", "#2980B9") {
@@ -558,18 +571,15 @@ class MainActivity : AppCompatActivity() {
         col.addView(modeBtn)
         col.addView(body("로비 화면이 보이면 태초 ⇄ 침공이 자동으로 바뀝니다."))
         val speedBtn = btn("", "#16A085") {}
-        fun syncSpeed() {
-            val locked = Prefs.speedLock(this)
-            speedBtn.text = if (locked) "🔒 배속 고정 (2x 고정 중)" else "🔓 배속 자동 인식 중"
-            speedBtn.setBackgroundColor(Color.parseColor(if (locked) "#16A085" else "#9B59B6"))
-        }
+        speedLockBtn = speedBtn
         speedBtn.setOnClickListener {
-            Prefs.setSpeedLock(this, !Prefs.speedLock(this)); syncSpeed()
+            Prefs.setSpeedLock(this, !Prefs.speedLock(this)); syncSpeedBtn()
             Bus.log(if (Prefs.speedLock(this))
                 "🔒 [배속 고정] 태초는 2배속, 침공은 앞 ${PcDefaults.INVASION_EARLY_2X_PCT}% 만 2배속으로 계산합니다."
                 else "🔓 [배속 자동 인식] 게임의 ▶x2 버튼 색(초록 = 2배속, 회색 = 1배속)을 읽어서 계산합니다.")
+            Bus.settingsChanged()
         }
-        syncSpeed()
+        syncSpeedBtn()
         col.addView(speedBtn)
         col.addView(body("누르면 고정 ⇄ 자동. 자동은 ▶x2 버튼 색을 읽습니다 (초록 = 2배속 · 회색 = 1배속)."))
 
@@ -578,13 +588,35 @@ class MainActivity : AppCompatActivity() {
         col.addView(check("보스 사진 전체 표시  (끄면 음성만)", Prefs.overlayShowAll(this)) {
             Prefs.setOverlayShowAll(this, it); Bus.settingsChanged()
         })
-        col.addView(check("침공 특수보스 사진 표시", Prefs.showSpecial(this)) {
+        // v5.8: 보스 사진 스타일 — 회전(가운데 큰 원) / 기존(사진 줄)
+        col.addView(body("사진 스타일"))
+        styleWheelBtn = btn("🎯 회전 스타일", "#3C4B5A") { setStyle(Prefs.STYLE_WHEEL) }
+        styleStripBtn = btn("📏 기존 스타일 (사진 줄)", "#3C4B5A") { setStyle(Prefs.STYLE_STRIP) }
+        col.addView(row(styleWheelBtn!!, styleStripBtn!!))
+        // 회전 스타일 설정 — 가운데 원 위·아래로 보이는 칸 수
+        val wBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        wheelBox = wBox
+        wBox.addView(body("위·아래 칸 수"))
+        wheelSlotBtns.clear()
+        val slotViews = ArrayList<View>()
+        for (n in 4..6) {
+            val b = btn("${n}칸", "#3C4B5A") {
+                Prefs.setWheelSlots(this, n); syncStyleBtns(); Bus.settingsChanged()
+            }
+            wheelSlotBtns.add(n to b); slotViews.add(b)
+        }
+        wBox.addView(row(*slotViews.toTypedArray()))
+        col.addView(wBox)
+        // 기존 스타일 설정 — 사진 줄
+        val sBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        stripBox = sBox
+        sBox.addView(check("침공 특수보스 사진 표시", Prefs.showSpecial(this)) {
             Prefs.setShowSpecial(this, it); Bus.settingsChanged()
         })
-        col.addView(check("자동 축소", Prefs.autoShrink(this)) {
+        sBox.addView(check("자동 축소", Prefs.autoShrink(this)) {
             Prefs.setAutoShrink(this, it); Bus.settingsChanged()
         })
-        col.addView(check("사진 터치 통과  (켜면 사진 위도 게임이 눌림)",
+        sBox.addView(check("사진 터치 통과  (켜면 사진 위도 게임이 눌림)",
             Prefs.stripPassThrough(this)) {
             Prefs.setStripPassThrough(this, it); Bus.settingsChanged()
         })
@@ -604,17 +636,48 @@ class MainActivity : AppCompatActivity() {
             syncLayout(); Bus.settingsChanged()
         }
         syncLayout()
-        col.addView(body("사진 배치"))
-        col.addView(row(hBtn, vBtn))
-        col.addView(slider("사진 최대 크기", 20, 160, Prefs.overlayMaxDp(this), "dp") {
+        sBox.addView(body("사진 배치"))
+        sBox.addView(row(hBtn, vBtn))
+        sBox.addView(slider("사진 최대 크기", 20, 160, Prefs.overlayMaxDp(this), "dp") {
             Prefs.setOverlayMaxDp(this, it); Bus.settingsChanged()
         })
+        col.addView(sBox)
+        syncStyleBtns()
         col.addView(body("자리 · 크기는 게임 위 [보스설정 → 위치조절]"))
         col.addView(btn("🔓 다른 앱 위에 표시 권한 허용", "#8E44AD") {
             if (OverlayService.canDraw(this)) toast("이미 허용되어 있습니다")
             else startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
                 Uri.parse("package:$packageName")))
         })
+
+        // ── v5.8: 게임 위 [보스설정] 메뉴에 보일 버튼 ──
+        col.addView(h("게임 위 [보스설정] 메뉴 버튼"))
+        col.addView(body("체크한 버튼만 메뉴에 나옵니다. 위치조절 · 홈앱이동 · 종료는 항상 있습니다."))
+        val menuItems = listOf(
+            "pause" to "일시정지 · 재개",
+            "capture" to "보스캡처",
+            "zone" to "인식위치",
+            "reset" to "보스리셋",
+            "misfire" to "오인식",
+            "mode" to "태초 ⇄ 침공",
+            "speed" to "2배속고정 ⇄ 자동배속",
+            "voice" to "음성만 ⇄ 사진표시",
+            "snaps" to "캡처함",
+            "gallery" to "저장보스"
+        ).filter { it.first in Prefs.MENU_KEYS }
+        var i = 0
+        while (i < menuItems.size) {
+            val pair = menuItems.subList(i, kotlin.math.min(i + 2, menuItems.size)).map { (key, label) ->
+                check(label, Prefs.menuBtnOn(this, key)) { Prefs.setMenuBtnOn(this, key, it); Bus.settingsChanged() }
+                    .also { it.textSize = 12f }
+            }
+            col.addView(LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                for (v in pair) addView(v, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+                if (pair.size == 1) addView(View(this@MainActivity), LinearLayout.LayoutParams(0, 1, 1f))
+            })
+            i += 2
+        }
 
         // ── 발열 줄이기 ──
         col.addView(h("발열 줄이기"))
@@ -919,6 +982,45 @@ class MainActivity : AppCompatActivity() {
         }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
     }
 
+    /** [⏸ 일시정지] / [▶ 재개] — 화면 공유는 그대로 두고 보스 인식만 멈췄다 켠다 (게임 위 [보스설정] 메뉴와 같은 기능) */
+    private fun togglePause() {
+        if (!Bus.running) { toast("감시 중이 아닙니다"); return }
+        val pausing = !Bus.paused
+        CaptureService.send(this, if (pausing) CaptureService.ACTION_PAUSE else CaptureService.ACTION_RESUME)
+        Bus.paused = pausing
+        Bus.settingsChanged()
+        toast(if (pausing) "인식을 잠시 멈췄습니다" else "인식을 다시 시작합니다")
+        refresh()
+    }
+
+    /** 배속 고정 ⇄ 자동 버튼 글자·색 */
+    private fun syncSpeedBtn() {
+        val b = speedLockBtn ?: return
+        val locked = Prefs.speedLock(this)
+        b.text = if (locked) "🔒 배속 고정 (2x 고정 중)" else "🔓 배속 자동 인식 중"
+        b.setBackgroundColor(Color.parseColor(if (locked) "#16A085" else "#9B59B6"))
+    }
+
+    /** 보스 사진 스타일을 바꾼다 (게임 위 [위치조절 → 세부설정] 과 같은 설정) */
+    private fun setStyle(v: String) {
+        Prefs.setBossStyle(this, v)
+        syncStyleBtns()
+        Bus.settingsChanged()
+        toast(if (v == Prefs.STYLE_WHEEL) "회전 스타일 — 지금 보스가 가운데 큰 원으로 보입니다"
+              else "기존 스타일 — 보스 사진이 한 줄로 보입니다")
+    }
+
+    /** 스타일 버튼 색과 스타일별 설정 묶음을 맞춘다 */
+    private fun syncStyleBtns() {
+        val wheel = Prefs.wheelStyle(this)
+        styleWheelBtn?.setBackgroundColor(Color.parseColor(if (wheel) "#1ABC9C" else "#3C4B5A"))
+        styleStripBtn?.setBackgroundColor(Color.parseColor(if (!wheel) "#1ABC9C" else "#3C4B5A"))
+        wheelBox?.visibility = if (wheel) View.VISIBLE else View.GONE
+        stripBox?.visibility = if (wheel) View.GONE else View.VISIBLE
+        val n = Prefs.wheelSlots(this)
+        for ((k, b) in wheelSlotBtns) b.setBackgroundColor(Color.parseColor(if (k == n) "#1ABC9C" else "#3C4B5A"))
+    }
+
     // ── 화면 부품 ───────────────────────────────────────────────
 
     private fun h(text: String) = TextView(this).apply {
@@ -1207,12 +1309,19 @@ class MainActivity : AppCompatActivity() {
 
         startBtn.text = if (Bus.running) "멈춤" else "시작"
         startBtn.setBackgroundColor(Color.parseColor(if (Bus.running) "#C0392B" else "#16A085"))
+        pauseBtn?.let { b ->
+            b.visibility = if (Bus.running) View.VISIBLE else View.GONE
+            b.text = if (Bus.paused) "▶ 재개 (보스 인식 다시 시작)" else "⏸ 일시정지 (보스 인식만 잠깐 멈춤)"
+            b.setBackgroundColor(Color.parseColor(if (Bus.paused) "#27AE60" else "#7F8C8D"))
+        }
+        syncSpeedBtn()
+        syncStyleBtns()
 
         val order = Bus.activated
         val sb = StringBuilder()
         sb.append(when {
             !Bus.running -> "○ 멈춤"
-            Bus.paused -> "⏸ 일시정지 (게임 위 [보스설정 → 재개])"
+            Bus.paused -> "⏸ 일시정지 — [▶ 재개] 를 누르면 다시 인식합니다"
             Bus.lobby -> "● 감시 중 · 로비"
             else -> "● 감시 중"
         }).append("   ")
