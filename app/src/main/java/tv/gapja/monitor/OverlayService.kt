@@ -38,6 +38,7 @@ import android.widget.Toast
 import tv.gapja.monitor.core.BossCatalog
 import tv.gapja.monitor.core.GameMode
 import tv.gapja.monitor.core.StatTiers
+import tv.gapja.monitor.core.WheelGeom
 import tv.gapja.monitor.core.WheelPlan
 import kotlin.math.max
 import kotlin.math.min
@@ -131,6 +132,8 @@ class OverlayService : Service() {
         Bus.onNotice = { t -> showNotice(t) }
         // 게임이 다른 화면(뮤뮤 탭)으로 옮겨 가면 오버레이도 따라간다
         Bus.onGameDisplay = { d -> moveToDisplay(d) }
+        // v6.0 능력치 숫자 알림
+        Bus.onStatPop = { key, text, kind -> showStatPop(key, text, kind) }
         render()
     }
 
@@ -222,6 +225,7 @@ class OverlayService : Service() {
         removeRemain()
         removeStat()
         removeWheel()
+        removeStatPop()
         main.removeCallbacks(resizeTick); rsActive = false; rsTickPosted = false
         liveD = -1; liveLen = -1
         fadingPreview = false
@@ -1196,7 +1200,7 @@ class OverlayService : Service() {
         // v5.6: 위치조절을 시작하면 화면 아래에 [✔ 완료 (저장)] [세부설정] 만 나온다.
         //       세부설정 창은 [세부설정] 을 눌러야 열리고, 그 안의 [닫기] 로 세부설정만 닫는다.
         if (on) showEditBar() else { hidePanel(); hideEditBar() }
-        if (!on && previewOnly && strip != null && !Prefs.wheelStyle(this)) startPreviewFade()
+        if (!on && previewOnly && strip != null && !Prefs.circleStyle(this)) startPreviewFade()
         render()
     }
 
@@ -1252,8 +1256,8 @@ class OverlayService : Service() {
         }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
             .also { it.bottomMargin = dp(3) })
 
-        // v5.8: 보스 사진 스타일 — 회전(가운데 큰 원) / 기존(사진 줄). 스타일마다 아래 설정 칸이 달라서 바꾸면 창을 다시 그린다
-        val wheelOn = Prefs.wheelStyle(this)
+        // v5.8: 보스 사진 스타일 — 회전(가운데 큰 원) / v6.0 겹침 / 기존(사진 줄). 스타일마다 아래 설정 칸이 달라서 바꾸면 창을 다시 그린다
+        val wheelOn = Prefs.circleStyle(this)
         fun pickBtn(t: String, sel: Boolean, onClick: () -> Unit) = Button(uiCtx).apply {
             text = t; setTextColor(Color.WHITE); isAllCaps = false; textSize = 12f
             minHeight = 0; minimumHeight = 0; minWidth = 0; minimumWidth = 0; setPadding(0, 0, 0, 0)
@@ -1262,7 +1266,7 @@ class OverlayService : Service() {
         }
         val styleRow = LinearLayout(uiCtx).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         styleRow.addView(label("스타일  "))
-        for ((t, st) in listOf("회전 스타일" to Prefs.STYLE_WHEEL, "기존 (사진 줄)" to Prefs.STYLE_STRIP)) {
+        for ((t, st) in listOf("회전" to Prefs.STYLE_WHEEL, "겹침" to Prefs.STYLE_STACK, "기존 (줄)" to Prefs.STYLE_STRIP)) {
             styleRow.addView(pickBtn(t, Prefs.bossStyle(this) == st) {
                 if (Prefs.bossStyle(this) != st) {
                     Prefs.setBossStyle(this, st)
@@ -1320,7 +1324,7 @@ class OverlayService : Service() {
         })
 
         if (wheelOn) {
-            // v5.8 회전 스타일: 위·아래 칸 수 (4~6) · 가운데 사진 크기
+            // v5.8 회전 · v6.0 겹침 스타일: 위·아래 칸 수 (4~6) · 겹침 정도
             val slotRow = LinearLayout(uiCtx).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
             slotRow.addView(label("위·아래 칸  "))
             val slotBtns = ArrayList<Pair<Int, Button>>()
@@ -1335,27 +1339,26 @@ class OverlayService : Service() {
             }
             syncSlots()
             box.addView(slotRow)
-            val wLabel = label("")
-            fun syncW() { wLabel.text = "가운데 사진 크기: ${Prefs.wheelSizeDp(this)}dp" }
-            syncW()
-            box.addView(wLabel)
-            val wBar = SeekBar(uiCtx)
-            // 게임 위에서 파란 점으로 크기를 바꾸면 이 글자 · 막대도 맞춘다
-            panelSyncWheel = { syncW(); wBar.progress = Prefs.wheelSizeDp(this) - Prefs.WHEEL_MIN_DP }
-            box.addView(wBar.apply {
+            // v6.0 겹침 정도 — 상자 크기와 상관없이 원끼리 겹치는 정도만 (0% = 딱 붙음 · 60% = 많이 겹침, 스타일마다 따로)
+            val st = stackOn()
+            val ovLabel = label("")
+            fun syncOv() { ovLabel.text = "겹침 정도: ${Prefs.wheelOverlap(this, st)}%" }
+            syncOv()
+            box.addView(ovLabel)
+            box.addView(SeekBar(uiCtx).apply {
                 setPadding(dp(10), dp(3), dp(10), dp(3))
-                setMax(Prefs.WHEEL_MAX_DP - Prefs.WHEEL_MIN_DP)
-                setProgress(Prefs.wheelSizeDp(this@OverlayService) - Prefs.WHEEL_MIN_DP)
+                setMax(WheelGeom.OVERLAP_MAX)
+                setProgress(Prefs.wheelOverlap(this@OverlayService, st))
                 setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                     override fun onProgressChanged(s: SeekBar?, p: Int, u: Boolean) {
                         if (!u) return
-                        Prefs.setWheelSizeDp(this@OverlayService, p + Prefs.WHEEL_MIN_DP); syncW(); render()
+                        Prefs.setWheelOverlap(this@OverlayService, st, p); syncOv(); render()
                     }
                     override fun onStartTrackingTouch(s: SeekBar?) {}
                     override fun onStopTrackingTouch(s: SeekBar?) {}
                 })
             })
-            box.addView(label("가운데 큰 원을 끌면 이동 · 파란 점을 끌면 크기").apply {
+            box.addView(label("상자를 끌면 이동 · 모서리 점 4개로 크기 (가로로 넓히면 가로 한 줄)").apply {
                 textSize = 10f; setTypeface(typeface, Typeface.NORMAL); setTextColor(Color.parseColor("#FF8C9BA6"))
             })
         } else {
@@ -1624,6 +1627,7 @@ class OverlayService : Service() {
         again(zoneView, zoneLp)
         again(remain, remainLp)
         again(statView, statLp)
+        again(statPop, statPopLp)
         again(panel, panelLp)
         again(strip, stripLp)
         again(wheel, wheelLp)
@@ -1732,7 +1736,6 @@ class OverlayService : Service() {
 
     /** 세부설정 창을 닫는다 — 평소에는 부드럽게 흐려지며 사라진다 (fast = 바로 떼기: 앱 종료·화면 전환 때) */
     private fun hidePanel(fast: Boolean = false) {
-        panelSyncWheel = null
         panelAnim?.cancel(); panelAnim = null
         val p = panel ?: return
         panel = null
@@ -2036,6 +2039,7 @@ class OverlayService : Service() {
         syncRemain()
         syncStat()
         syncWheel()
+        syncStatPop()
         val v = strip ?: return
         val lp = stripLp ?: return
         // [음성만] 이면 보스 사진을 숨긴다 (위치조절 중에는 예시를 보여 준다)
@@ -2085,7 +2089,7 @@ class OverlayService : Service() {
             wrapShift = newShift
         }
         // v5.8: 회전 스타일이면 사진 줄은 숨긴다
-        v.visibility = if (Prefs.wheelStyle(this) || ((items.isEmpty() || !showAll) && !showPreview)) View.GONE else View.VISIBLE
+        v.visibility = if (Prefs.circleStyle(this) || ((items.isEmpty() || !showAll) && !showPreview)) View.GONE else View.VISIBLE
         applyBossOpacity()
         try { wm?.updateViewLayout(v, lp) } catch (_: Exception) {}
     }
@@ -2492,42 +2496,60 @@ class OverlayService : Service() {
         }
     }
 
-    // ── v5.8: 회전 스타일 보스 사진 ─────────────────────────────────────────
+    // ── v5.8: 회전 스타일 보스 사진 (v6.0: + 겹침 스타일 · 상자) ─────────────────────
     //
-    //   • 지금 보스 = 가운데 큰 원 (초록 테두리). 지난 보스는 위로 한 칸씩 올라가며 작아지고 흐려진다.
+    //   • 지금 보스 = 가운데 큰 원. 지난 보스는 위로 한 칸씩 (회전: 작아지고 흐려짐 · 겹침: 같은 크기로 겹침).
     //   • 4번째 보스부터 위·아래 개수를 맞추려고, 오래된 보스가 돌아서 아래쪽에서 나타나 올라온다.
     //   • 가운데 바로 아래: 80R 예상(침공 · 4마리를 알릴 때 가장 확률이 높은 보스) / 80R 확정(태초), 그 아래 지금 시공보스.
-    //   • 평소에는 손가락이 통과한다 (게임을 가리지 않음). [위치조절] 중에만 끌어서 옮기고 파란 점으로 크기를 바꾼다.
+    //   • 평소에는 손가락이 통과한다 (게임을 가리지 않음).
+    //   • v6.0 [위치조절] 에서 상자를 끌어 옮기고, 네 모서리 점으로 크기 · 모양을 바꾼다.
+    //     세로가 길면 세로 줄 · 가로가 길면 가로 줄 (두 줄은 없음). 원 크기 = 상자 두께, 보이는 칸 = 상자 길이,
+    //     겹침 = [세부설정] 겹침 정도 막대.
     //   • 판이 끝나면 아래 원부터 위로 차례차례 흐려지며 사라진다.
-    //   • 자리 · 크기는 모드(태초/침공)마다, 자리는 세로/가로 화면마다 따로 기억한다.
+    //   • 상자는 모드(태초/침공)마다, 세로/가로 화면마다 따로 기억한다.
     private var wheel: BossWheelView? = null
     private var wheelLp: WindowManager.LayoutParams? = null
-    /** 위치조절에서 크기 점을 끄는 동안의 지름(px) — 0 이하면 저장값 */
-    private var wheelLiveD = -1f
-    /** 세부설정 창이 열려 있으면 '가운데 사진 크기' 글자 · 막대를 맞추는 함수 */
-    private var panelSyncWheel: (() -> Unit)? = null
 
-    private fun wheelD(): Float = if (wheelLiveD > 0f) wheelLiveD else dp(Prefs.wheelSizeDp(this)).toFloat()
+    private fun stackOn(): Boolean = Prefs.stackStyle(this)
+    private fun wheelPad(): Float = dp(BossWheelView.PAD_DP.toInt()).toFloat()
+    private fun wheelOverlap(): Int = Prefs.wheelOverlap(this, stackOn())
 
-    /** 가운데 큰 원 자리 (px) — 저장값이 없으면 게임 화면 오른쪽 끝, 위에서 40% */
-    private fun wheelCenter(): Pair<Float, Float> {
+    /**
+     * 상자 (화면 px). 저장값이 없으면 예전 가운데 자리 · 가운데 원 크기(있으면)로 만들고,
+     * 그것도 없으면 게임 화면 오른쪽 끝 · 위에서 40% 에 [칸 수] 가 다 들어가는 세로 상자.
+     */
+    private fun wheelBox(): RectF {
         val (sw, sh) = screenSize()
-        Prefs.wheelPos(this, sw > sh)?.let { return Pair(it[0] * sw, it[1] * sh) }
-        val right = Bus.gameArea?.let { it[1] * sw } ?: sw.toFloat()
-        return Pair(right - wheelD() / 2f - dp(14), sh * 0.40f)
+        Prefs.wheelBox(this, sw > sh)?.let { b -> return RectF(b[0] * sw, b[1] * sh, b[2] * sw, b[3] * sh) }
+        val base = dp(Prefs.wheelSizeDp(this)).toFloat()
+        val pad = wheelPad()
+        val w = base + 2f * pad
+        val h = WheelGeom.lengthFor(stackOn(), base, pad, wheelOverlap(), Prefs.wheelSlots(this))
+        val c = Prefs.wheelPos(this, sw > sh)?.let { Pair(it[0] * sw, it[1] * sh) } ?: run {
+            val right = Bus.gameArea?.let { it[1] * sw } ?: sw.toFloat()
+            Pair(right - w / 2f - dp(10), sh * 0.40f)
+        }
+        return RectF(c.first - w / 2f, c.second - h / 2f, c.first + w / 2f, c.second + h / 2f)
+    }
+
+    private fun saveWheelBox(b: RectF) {
+        val (sw, sh) = screenSize()
+        Prefs.setWheelBox(this, floatArrayOf(b.left / sw, b.top / sh, b.right / sw, b.bottom / sh), sw > sh)
+    }
+
+    /** 상자 둘레 여백 — 모서리 점 · 나타나고 사라지는 움직임이 잘리지 않게 */
+    private fun wheelMargin(b: RectF): Float = dp(16) + WheelGeom.base(b.width(), b.height(), wheelPad()) * 0.45f
+
+    /** 지금 상자에 들어가는 칸 수 (최대 [칸 수]) */
+    private fun wheelMaxSide(): Int {
+        val b = wheelBox()
+        return WheelGeom.compute(stackOn(), b.width(), b.height(), wheelPad(), wheelOverlap(), Prefs.wheelSlots(this)).nfit
     }
 
     private fun wheelFlags(): Int = if (editing) editFlags else normalFlags
 
     /** 평소엔 손가락 통과 — 일반 오버레이는 Android 12 부터 0.8 이하여야 아래(게임)로 터치가 간다 */
     private fun wheelWinAlpha(): Float = if (editing || useA11yWin) 1f else 0.8f
-
-    /** 창 크기 — 가운데 원 지름과 위·아래 칸 수로 정한다 (나타나고 사라지는 움직임이 잘리지 않게 여유를 둔다) */
-    private fun wheelWinSize(d: Float): Pair<Int, Int> {
-        val w = (d + dp(30)).roundToInt()
-        val h = (2f * (BossWheelView.reach(d, Prefs.wheelSlots(this)) + d * 0.3f) + dp(24)).roundToInt()
-        return w to h
-    }
 
     private fun applyWheelTouchMode() {
         val lp = wheelLp ?: return
@@ -2537,15 +2559,15 @@ class OverlayService : Service() {
         try { wm?.updateViewLayout(wheel, lp) } catch (_: Exception) {}
     }
 
-    /** 창 크기 · 자리를 지금 값에 맞춘다 (창 가운데 = 가운데 큰 원 가운데) */
+    /** 창 크기 · 자리를 지금 상자에 맞춘다 (창 = 상자 + 둘레 여백) */
     private fun layoutWheel() {
         val v = wheel ?: return
         val lp = wheelLp ?: return
-        val d = wheelD()
-        v.d0 = d
-        val (w, h) = wheelWinSize(d)
-        val (cx, cy) = wheelCenter()
-        val x = (cx - w / 2f).roundToInt(); val y = (cy - h / 2f).roundToInt()
+        val b = wheelBox()
+        val m = wheelMargin(b)
+        v.setBox(stackOn(), b.width(), b.height(), m, wheelOverlap(), Prefs.wheelSlots(this))
+        val w = (b.width() + 2f * m).roundToInt(); val h = (b.height() + 2f * m).roundToInt()
+        val x = (b.left - m).roundToInt(); val y = (b.top - m).roundToInt()
         if (lp.width == w && lp.height == h && lp.x == x && lp.y == y) return
         lp.width = w; lp.height = h; lp.x = x; lp.y = y
         try { wm?.updateViewLayout(v, lp) } catch (_: Exception) {}
@@ -2579,7 +2601,7 @@ class OverlayService : Service() {
             val showIt = if (r80Confirmed) !inv && mains in 6..7 else inv && mains == 7
             if (showIt && b !in order) WheelPlan.Item("r80:$b", b, if (r80Confirmed) "확정" else "예상") else null
         }
-        return WheelPlan.plan(ring, r80Item, special, Prefs.wheelSlots(this))
+        return WheelPlan.plan(ring, r80Item, special, max(1, wheelMaxSide()))
     }
 
     /** 위치조절 때 보여 줄 예시 — 칸이 다 차도록 (침공 70R · 태초 70R 무렵) */
@@ -2589,7 +2611,7 @@ class OverlayService : Service() {
         else wheelPlanFor(listOf("그런트", "윔", "나하투", "콜디스트", "샤먼", "반파이어", "매지션"), false, "블랑카", true)
 
     private fun syncWheel() {
-        val styleOn = Prefs.wheelStyle(this)
+        val styleOn = Prefs.circleStyle(this)
         val showPics = Prefs.overlayShowAll(this) && !Prefs.voiceOnly(this)
         val real = Bus.activated
         val want = styleOn && (editing || (showPics && real.isNotEmpty()))
@@ -2637,52 +2659,52 @@ class OverlayService : Service() {
     private fun buildWheel() {
         val v = BossWheelView(uiCtx)
         v.warnLeft = { b -> wheelWarnLeft(b) }
-        val d = wheelD()
-        v.d0 = d
-        val (w, h) = wheelWinSize(d)
-        val (cx, cy) = wheelCenter()
-        val lp = WindowManager.LayoutParams(w, h, overlayType(), wheelFlags(), PixelFormat.TRANSLUCENT).apply {
+        val b0 = wheelBox()
+        val m0 = wheelMargin(b0)
+        v.setBox(stackOn(), b0.width(), b0.height(), m0, wheelOverlap(), Prefs.wheelSlots(this))
+        val lp = WindowManager.LayoutParams((b0.width() + 2f * m0).roundToInt(), (b0.height() + 2f * m0).roundToInt(),
+            overlayType(), wheelFlags(), PixelFormat.TRANSLUCENT).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = (cx - w / 2f).roundToInt(); y = (cy - h / 2f).roundToInt()
+            x = (b0.left - m0).roundToInt(); y = (b0.top - m0).roundToInt()
             alpha = wheelWinAlpha()
         }
-        // 위치조절 중에만: 끌면 이동, 파란 점을 끌면 크기 (오른쪽 아래로 끌면 커지고 왼쪽 위로 끌면 작아진다)
-        var resizing = false
+        // 위치조절 중에만: 상자 안을 끌면 이동, 네 모서리 점을 끌면 그 반대쪽 모서리를 붙잡고 크기 · 모양이 바뀐다
+        var grab = -1            // 0~3 모서리 · 4 이동
         var sx = 0f; var sy = 0f
-        var cx0 = 0f; var cy0 = 0f; var d0 = 0f
+        var start = RectF()
         v.setOnTouchListener { _, ev ->
             if (!editing) return@setOnTouchListener false
             when (ev.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    resizing = v.hitHandle(ev.x, ev.y)
+                    val c = v.hitCorner(ev.x, ev.y)
+                    grab = if (c >= 0) c else 4
                     sx = ev.rawX; sy = ev.rawY
-                    val c = wheelCenter(); cx0 = c.first; cy0 = c.second
-                    d0 = wheelD()
+                    start = wheelBox()
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
+                    if (grab < 0) return@setOnTouchListener true
                     val dx = ev.rawX - sx; val dy = ev.rawY - sy
-                    if (resizing) {
-                        wheelLiveD = (d0 + (dx + dy) * RESIZE_DAMPING)
-                            .coerceIn(dp(Prefs.WHEEL_MIN_DP).toFloat(), dp(Prefs.WHEEL_MAX_DP).toFloat())
-                    } else {
-                        val (sw, sh) = screenSize()
-                        val nx = (cx0 + dx).coerceIn(0f, sw.toFloat()); val ny = (cy0 + dy).coerceIn(0f, sh.toFloat())
-                        Prefs.setWheelPos(this, floatArrayOf(nx / sw, ny / sh), sw > sh)
+                    val (sw, sh) = screenSize()
+                    val nb = RectF(start)
+                    val minS = dp(WHEEL_BOX_MIN_DP).toFloat()
+                    when (grab) {
+                        4 -> {
+                            // 가운데가 화면 밖으로 나가지 않게
+                            val cx = (start.centerX() + dx).coerceIn(0f, sw.toFloat())
+                            val cy = (start.centerY() + dy).coerceIn(0f, sh.toFloat())
+                            nb.offset(cx - start.centerX(), cy - start.centerY())
+                        }
+                        0 -> { nb.left = min(start.left + dx, start.right - minS); nb.top = min(start.top + dy, start.bottom - minS) }
+                        1 -> { nb.right = max(start.right + dx, start.left + minS); nb.top = min(start.top + dy, start.bottom - minS) }
+                        2 -> { nb.left = min(start.left + dx, start.right - minS); nb.bottom = max(start.bottom + dy, start.top + minS) }
+                        else -> { nb.right = max(start.right + dx, start.left + minS); nb.bottom = max(start.bottom + dy, start.top + minS) }
                     }
-                    layoutWheel()
+                    saveWheelBox(nb)
+                    syncWheel()      // 크기 · 세로/가로 · 들어가는 칸 수가 바뀌면 바로 다시 놓는다
                     true
                 }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    if (resizing && wheelLiveD > 0f) {
-                        Prefs.setWheelSizeDp(this, (wheelLiveD / resources.displayMetrics.density).roundToInt())
-                        wheelLiveD = -1f
-                        layoutWheel()
-                        panelSyncWheel?.invoke()   // 세부설정 창의 크기 글자 · 막대도 맞춘다
-                    }
-                    resizing = false
-                    true
-                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { grab = -1; true }
                 else -> false
             }
         }
@@ -2690,14 +2712,202 @@ class OverlayService : Service() {
             wm?.addView(v, lp)
             wheel = v; wheelLp = lp
         } catch (e: Exception) {
-            Bus.log("⚠️ 회전 스타일 보스 사진을 띄우지 못했습니다: ${e.javaClass.simpleName}")
+            Bus.log("⚠️ 동그란 보스 사진을 띄우지 못했습니다: ${e.javaClass.simpleName}")
         }
     }
 
     /** 회전 스타일 창을 뗀다 */
     private fun removeWheel() {
         val v = wheel ?: return
-        wheel = null; wheelLp = null; wheelLiveD = -1f
+        wheel = null; wheelLp = null
+        try { wm?.removeView(v) } catch (_: Exception) {}
+    }
+
+    // ── v6.0 능력치 숫자 알림 (개발자용) ─────────────────────────────
+    //
+    //   • 능력치 구간 알림(MP3 · TTS)이 울릴 때 지금 읽은 숫자(아이콘 + 숫자)를 한 번 띄우고 부드럽게 사라진다.
+    //   • 공증 터짐은 같은 자리에 빨간 "-250%".
+    //   • 평소에는 창이 없다가 숫자가 올 때만 붙고, 다 사라지면 뗀다 (손가락은 언제나 통과).
+    //   • [위치조절] 중에는 예시 숫자 · 점선 상자 · 모서리 점 4개 — 상자를 끌면 이동, 모서리 점으로 크기.
+    //   • 처음 자리는 능력치 줄(방깍·공증·공속·마법회복 아이콘) 바로 위. 옮기면 세로/가로 화면마다 따로 기억한다.
+    private var statPop: StatPopView? = null
+    private var statPopLp: WindowManager.LayoutParams? = null
+    private var statPopFading = false
+
+    private fun statPopWanted(): Boolean = Prefs.statEnabled(this) && Prefs.statPopOn(this)
+
+    /** 상자 (화면 px) */
+    private fun statPopBox(): RectF {
+        val (sw, sh) = screenSize()
+        Prefs.statPopBox(this, sw > sh)?.let { b -> return RectF(b[0] * sw, b[1] * sh, b[2] * sw, b[3] * sh) }
+        val h = dp(STATPOP_DEF_H_DP).toFloat()
+        val row = Bus.statRow
+        val cx: Float; val bottom: Float; val rowW: Float
+        if (row != null) {
+            cx = (row[0] + row[2]) / 2f * sw; bottom = row[1] * sh - dp(6); rowW = (row[2] - row[0]) * sw
+        } else {
+            // 아직 능력치 줄을 못 찾음 → 게임 화면 기준 대략 그 자리 (가로 69% · 세로 72.5% 위)
+            val a = Bus.gameArea
+            val gx0 = if (sw > sh && a != null) a[0] * sw else 0f
+            val gx1 = if (sw > sh && a != null) a[1] * sw else sw.toFloat()
+            cx = gx0 + (gx1 - gx0) * 0.69f; bottom = sh * 0.725f; rowW = (gx1 - gx0) * 0.25f
+        }
+        val w = max(dp(STATPOP_DEF_W_DP).toFloat(), rowW)
+        val l = (cx - w / 2f).coerceIn(0f, max(0f, sw - w))
+        val t = (bottom - h).coerceIn(0f, max(0f, sh - h))
+        return RectF(l, t, l + w, t + h)
+    }
+
+    private fun saveStatPopBox(b: RectF) {
+        val (sw, sh) = screenSize()
+        Prefs.setStatPopBox(this, floatArrayOf(b.left / sw, b.top / sh, b.right / sw, b.bottom / sh), sw > sh)
+    }
+
+    /** 창 둘레 여백 — 모서리 점 · 튀어나오고 떠오르는 움직임이 잘리지 않게 */
+    private fun statPopMargin(b: RectF): Float = dp(16) + b.height() * 0.3f
+
+    private fun statPopFlags(): Int = if (editing) editFlags else normalFlags
+
+    private fun statPopWinAlpha(): Float = if (editing || useA11yWin) 1f else 0.8f
+
+    private fun applyStatPopTouchMode() {
+        val lp = statPopLp ?: return
+        val f = statPopFlags(); val a = statPopWinAlpha()
+        if (lp.flags == f && lp.alpha == a) return
+        lp.flags = f; lp.alpha = a
+        try { wm?.updateViewLayout(statPop, lp) } catch (_: Exception) {}
+    }
+
+    private fun layoutStatPop() {
+        val v = statPop ?: return
+        val lp = statPopLp ?: return
+        val b = statPopBox()
+        val m = statPopMargin(b)
+        v.margin = m
+        val w = (b.width() + 2f * m).roundToInt(); val h = (b.height() + 2f * m).roundToInt()
+        val x = (b.left - m).roundToInt(); val y = (b.top - m).roundToInt()
+        if (lp.width == w && lp.height == h && lp.x == x && lp.y == y) return
+        lp.width = w; lp.height = h; lp.x = x; lp.y = y
+        try { wm?.updateViewLayout(v, lp) } catch (_: Exception) {}
+    }
+
+    /** 능력치 숫자를 띄운다 (CaptureService → Bus.statPop) */
+    private fun showStatPop(key: String, text: String, kind: Int) {
+        if (!statPopWanted() || Prefs.voiceOnly(this) || Bus.lobby) return
+        if (editing) return            // 위치조절 중에는 예시만
+        cancelStatPopFade()
+        if (statPop == null) buildStatPop()
+        val v = statPop ?: return
+        layoutStatPop()
+        v.push(StatPopView.Pop(key, text, kind))
+    }
+
+    private fun syncStatPop() {
+        if (editing && statPopWanted()) {
+            cancelStatPopFade()
+            var created = false
+            if (statPop == null) { buildStatPop(); created = true }
+            val v = statPop ?: return
+            v.clear()
+            v.editing = true
+            layoutStatPop()
+            applyStatPopTouchMode()
+            if (created) restack()
+            return
+        }
+        val v = statPop ?: return
+        if (statPopFading) return       // 예시가 흐려지는 중
+        if (v.editing) {
+            // [위치조절] 을 끝냄 → 예시 숫자가 부드럽게 흐려지며 사라진다
+            v.editing = false
+            applyStatPopTouchMode()
+            if (!statPopWanted() || !v.busy) {
+                statPopFading = true
+                v.editing = true            // 흐려지는 동안 예시를 그대로 보여 준다 (터치는 이미 통과)
+                v.animate().cancel()
+                v.animate().alpha(0f).setDuration(STATPOP_PREVIEW_FADE_MS).withEndAction {
+                    if (statPopFading) removeStatPop()
+                }.start()
+            }
+            return
+        }
+        if (!statPopWanted() && !v.busy) { removeStatPop(); return }
+        layoutStatPop()                 // 화면을 돌렸을 때 등
+    }
+
+    private fun cancelStatPopFade() {
+        if (!statPopFading) return
+        statPopFading = false
+        statPop?.let { it.animate().cancel(); it.alpha = 1f; it.editing = false }
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun buildStatPop() {
+        val v = StatPopView(uiCtx)
+        val b0 = statPopBox()
+        val m0 = statPopMargin(b0)
+        v.margin = m0
+        v.editing = editing
+        v.onIdle = { if (statPop === v && !editing && !statPopFading) removeStatPop() }
+        val lp = WindowManager.LayoutParams((b0.width() + 2f * m0).roundToInt(), (b0.height() + 2f * m0).roundToInt(),
+            overlayType(), statPopFlags(), PixelFormat.TRANSLUCENT).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = (b0.left - m0).roundToInt(); y = (b0.top - m0).roundToInt()
+            alpha = statPopWinAlpha()
+        }
+        // 위치조절 중에만: 상자 안을 끌면 이동, 네 모서리 점을 끌면 그 반대쪽 모서리를 붙잡고 크기가 바뀐다
+        var grab = -1            // 0~3 모서리 · 4 이동
+        var sx = 0f; var sy = 0f
+        var start = RectF()
+        v.setOnTouchListener { _, ev ->
+            if (!editing) return@setOnTouchListener false
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    val c = v.hitCorner(ev.x, ev.y)
+                    grab = if (c >= 0) c else 4
+                    sx = ev.rawX; sy = ev.rawY
+                    start = statPopBox()
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (grab < 0) return@setOnTouchListener true
+                    val dx = ev.rawX - sx; val dy = ev.rawY - sy
+                    val (sw, sh) = screenSize()
+                    val nb = RectF(start)
+                    val minS = dp(STATPOP_MIN_DP).toFloat()
+                    when (grab) {
+                        4 -> {
+                            val cx = (start.centerX() + dx).coerceIn(0f, sw.toFloat())
+                            val cy = (start.centerY() + dy).coerceIn(0f, sh.toFloat())
+                            nb.offset(cx - start.centerX(), cy - start.centerY())
+                        }
+                        0 -> { nb.left = min(start.left + dx, start.right - minS); nb.top = min(start.top + dy, start.bottom - minS) }
+                        1 -> { nb.right = max(start.right + dx, start.left + minS); nb.top = min(start.top + dy, start.bottom - minS) }
+                        2 -> { nb.left = min(start.left + dx, start.right - minS); nb.bottom = max(start.bottom + dy, start.top + minS) }
+                        else -> { nb.right = max(start.right + dx, start.left + minS); nb.bottom = max(start.bottom + dy, start.top + minS) }
+                    }
+                    saveStatPopBox(nb)
+                    layoutStatPop()
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { grab = -1; true }
+                else -> false
+            }
+        }
+        try {
+            wm?.addView(v, lp)
+            statPop = v; statPopLp = lp
+        } catch (e: Exception) {
+            Bus.log("⚠️ 능력치 숫자를 띄우지 못했습니다: ${e.javaClass.simpleName}")
+        }
+    }
+
+    /** 능력치 숫자 창을 뗀다 */
+    private fun removeStatPop() {
+        val v = statPop ?: return
+        statPop = null; statPopLp = null; statPopFading = false
+        v.onIdle = null
+        v.animate().cancel()
         try { wm?.removeView(v) } catch (_: Exception) {}
     }
 
@@ -2762,12 +2972,14 @@ class OverlayService : Service() {
         Bus.onCropOpened = null
         Bus.onNotice = null
         Bus.onGameDisplay = null
+        Bus.onStatPop = null
         Bus.removeChangeListener(listener)
         if (zoneView != null) finishZoneEdit(fast = true, save = true)
         Bus.zoneEditing = false
         hidePanel(fast = true)
         hideEditBar(fast = true)
         removeWheel()
+        removeStatPop()
         try { if (remain != null) wm?.removeView(remain) } catch (_: Exception) {}
         try { if (statView != null) wm?.removeView(statView) } catch (_: Exception) {}
         statView = null
@@ -2786,6 +2998,14 @@ class OverlayService : Service() {
         /** v5.9: 회전 스타일 가운데 큰 원 테두리 색 — 태초 초록 · 침공 주황 */
         private val WHEEL_NORMAL_COLOR = Color.parseColor("#FF2ECC71")
         private val WHEEL_INV_COLOR = Color.parseColor("#FFF57C1F")
+        /** v6.0: 회전 · 겹침 스타일 상자의 가장 작은 한 변 (dp) */
+        private const val WHEEL_BOX_MIN_DP = 48
+        /** v6.0 능력치 숫자 상자 — 처음 크기 · 가장 작은 크기 (dp) */
+        private const val STATPOP_DEF_W_DP = 150
+        private const val STATPOP_DEF_H_DP = 58
+        private const val STATPOP_MIN_DP = 36
+        /** 위치조절을 끝냈을 때 예시 숫자가 흐려지며 사라지는 시간 */
+        private const val STATPOP_PREVIEW_FADE_MS = 900L
         /** v5.9: 경보 타이머 소식 사이를 이어 그리는 최대 시간 */
         private const val WARN_EXTRAP_MS = 1500L
 

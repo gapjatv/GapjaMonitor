@@ -68,6 +68,8 @@ class MainActivity : AppCompatActivity() {
     /** v5.8: 보스 사진 스타일 버튼 · 스타일별 설정 묶음 */
     private var styleWheelBtn: Button? = null
     private var styleStripBtn: Button? = null
+    /** v6.0 겹침 스타일 버튼 */
+    private var styleStackBtn: Button? = null
     private var wheelBox: LinearLayout? = null
     private var stripBox: LinearLayout? = null
     private val wheelSlotBtns = ArrayList<Pair<Int, Button>>()
@@ -588,12 +590,13 @@ class MainActivity : AppCompatActivity() {
         col.addView(check("보스 사진 전체 표시  (끄면 음성만)", Prefs.overlayShowAll(this)) {
             Prefs.setOverlayShowAll(this, it); Bus.settingsChanged()
         })
-        // v5.8: 보스 사진 스타일 — 회전(가운데 큰 원) / 기존(사진 줄)
+        // v5.8: 보스 사진 스타일 — 회전(가운데 큰 원) / v6.0 겹침(같은 크기로 겹침) / 기존(사진 줄)
         col.addView(body("사진 스타일"))
-        styleWheelBtn = btn("🎯 회전 스타일", "#3C4B5A") { setStyle(Prefs.STYLE_WHEEL) }
-        styleStripBtn = btn("📏 기존 스타일 (사진 줄)", "#3C4B5A") { setStyle(Prefs.STYLE_STRIP) }
-        col.addView(row(styleWheelBtn!!, styleStripBtn!!))
-        // 회전 스타일 설정 — 가운데 원 위·아래로 보이는 칸 수
+        styleWheelBtn = btn("🎯 회전", "#3C4B5A") { setStyle(Prefs.STYLE_WHEEL) }
+        styleStackBtn = btn("🧱 겹침", "#3C4B5A") { setStyle(Prefs.STYLE_STACK) }
+        styleStripBtn = btn("📏 기존 (줄)", "#3C4B5A") { setStyle(Prefs.STYLE_STRIP) }
+        col.addView(row(styleWheelBtn!!, styleStackBtn!!, styleStripBtn!!))
+        // 회전 · 겹침 스타일 설정 — 가운데 원 위·아래로 보이는 칸 수
         val wBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         wheelBox = wBox
         wBox.addView(body("위·아래 칸 수"))
@@ -1006,15 +1009,20 @@ class MainActivity : AppCompatActivity() {
         Prefs.setBossStyle(this, v)
         syncStyleBtns()
         Bus.settingsChanged()
-        toast(if (v == Prefs.STYLE_WHEEL) "회전 스타일 — 지금 보스가 가운데 큰 원으로 보입니다"
-              else "기존 스타일 — 보스 사진이 한 줄로 보입니다")
+        toast(when (v) {
+            Prefs.STYLE_WHEEL -> "회전 스타일 — 지금 보스가 가운데 큰 원, 지난 보스는 점점 작게"
+            Prefs.STYLE_STACK -> "겹침 스타일 — 지금 보스가 가운데 큰 원, 지난 보스는 같은 크기로 겹쳐서"
+            else -> "기존 스타일 — 보스 사진이 한 줄로 보입니다"
+        })
     }
 
     /** 스타일 버튼 색과 스타일별 설정 묶음을 맞춘다 */
     private fun syncStyleBtns() {
-        val wheel = Prefs.wheelStyle(this)
-        styleWheelBtn?.setBackgroundColor(Color.parseColor(if (wheel) "#1ABC9C" else "#3C4B5A"))
-        styleStripBtn?.setBackgroundColor(Color.parseColor(if (!wheel) "#1ABC9C" else "#3C4B5A"))
+        val st = Prefs.bossStyle(this)
+        val wheel = Prefs.circleStyle(this)
+        styleWheelBtn?.setBackgroundColor(Color.parseColor(if (st == Prefs.STYLE_WHEEL) "#1ABC9C" else "#3C4B5A"))
+        styleStackBtn?.setBackgroundColor(Color.parseColor(if (st == Prefs.STYLE_STACK) "#1ABC9C" else "#3C4B5A"))
+        styleStripBtn?.setBackgroundColor(Color.parseColor(if (st == Prefs.STYLE_STRIP) "#1ABC9C" else "#3C4B5A"))
         wheelBox?.visibility = if (wheel) View.VISIBLE else View.GONE
         stripBox?.visibility = if (wheel) View.GONE else View.VISIBLE
         val n = Prefs.wheelSlots(this)

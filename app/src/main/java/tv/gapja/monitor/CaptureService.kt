@@ -1737,6 +1737,15 @@ class CaptureService : Service() {
                     Bus.log("📊 [능력치] 능력치 줄을 찾았습니다 — 화면 세로 약 ${frac}% 자리, 아이콘 크기 ${(lf * 100).toInt()}% (자동)")
                 }
             }
+            // v6.0: 능력치 줄 자리 — 능력치 숫자 상자의 처음 자리로 쓴다
+            reader.lastRowBox?.let { b ->
+                if (statFrameW > 0 && statFrameH > 0) {
+                    val f = floatArrayOf((statBandX0 + b[0]).toFloat() / statFrameW, (statBandY0 + b[1]).toFloat() / statFrameH,
+                        (statBandX0 + b[2]).toFloat() / statFrameW, (statBandY0 + b[3]).toFloat() / statFrameH)
+                    val old = Bus.statRow
+                    if (old == null || (0..3).any { kotlin.math.abs(old[it] - f[it]) > 0.01f }) Bus.statRow = f
+                }
+            }
             var changed = false
             for (st in StatTiers.ALL) {
                 val v = StatTiers.parse(st, texts[st.key])
@@ -1752,11 +1761,17 @@ class CaptureService : Service() {
                     Bus.log("💥 [공증 터짐] 공증이 ${drop}% 떨어졌습니다. (기준 ${crash}% · 지금 ${v}%)")
                     speaker.sayStatCrash()
                     Bus.statCrash()
+                    // v6.0: 같은 자리에 빨간 숫자 (떨어진 만큼)
+                    Bus.statPop(st.key, "-${drop}%", StatPopView.KIND_RED)
                 }
                 r.sayTier?.let { tier ->
                     if (Prefs.statVoiceOn(this, st)) {
                         Bus.log("📊 [${st.label}] ${v}${if (st.pct) "%" else ""} → ${st.label}$tier 구간")
                         speaker.sayStatTier(st, tier)
+                        // v6.0: 지금 읽은 숫자를 한 번 띄운다 (목표에 닿았으면 금색)
+                        val now2 = statTrackers[st.key]?.value ?: v
+                        if (now2 != null) Bus.statPop(st.key, "$now2${if (st.pct) "%" else ""}",
+                            if (StatTiers.reachedGoal(now2, Prefs.statGoal(this, st))) StatPopView.KIND_GOLD else StatPopView.KIND_WHITE)
                     }
                 }
             }

@@ -361,6 +361,8 @@ object Prefs {
 
     const val STYLE_WHEEL = "wheel"
     const val STYLE_STRIP = "strip"
+    /** v6.0 겹침 스타일 — 가운데만 크고 나머지는 같은 크기로 겹침 (개발자용) */
+    const val STYLE_STACK = "stack"
 
     /**
      * 보스 사진 스타일. 앱을 처음 깔았으면 회전 스타일, 예전 버전에서 업데이트했으면 지금까지 쓰던 기존 스타일로 시작한다.
@@ -368,7 +370,7 @@ object Prefs {
      */
     fun bossStyle(ctx: Context): String {
         val s = sp(ctx)
-        s.getString("boss_style", null)?.let { if (it == STYLE_WHEEL || it == STYLE_STRIP) return it }
+        s.getString("boss_style", null)?.let { if (it == STYLE_WHEEL || it == STYLE_STRIP || it == STYLE_STACK) return it }
         val fresh = try {
             val pi = ctx.packageManager.getPackageInfo(ctx.packageName, 0)
             pi.firstInstallTime == pi.lastUpdateTime
@@ -379,6 +381,31 @@ object Prefs {
     }
     fun setBossStyle(ctx: Context, v: String) = sp(ctx).edit().putString("boss_style", v).apply()
     fun wheelStyle(ctx: Context): Boolean = bossStyle(ctx) == STYLE_WHEEL
+    /** v6.0 동그란 사진 상자를 쓰는 스타일인지 (회전 · 겹침) — 아니면 기존 사진 줄 */
+    fun circleStyle(ctx: Context): Boolean = bossStyle(ctx).let { it == STYLE_WHEEL || it == STYLE_STACK }
+    fun stackStyle(ctx: Context): Boolean = bossStyle(ctx) == STYLE_STACK
+
+    /**
+     * v6.0 회전 · 겹침 스타일 상자 [왼쪽, 위, 오른쪽, 아래] (화면 비율) — 모드마다 · 세로/가로 화면마다 따로.
+     * 침공 상자를 아직 안 정했으면 태초 상자를 쓴다. 없으면 null (예전 가운데 자리 · 크기로 만든다).
+     */
+    fun wheelBox(ctx: Context, landscape: Boolean): FloatArray? {
+        val base = if (landscape) "wheel_box_l" else "wheel_box_p"
+        val s = sp(ctx)
+        return parseFloats(s.getString(lk(base), null) ?: s.getString(base, null), 4)
+    }
+    fun setWheelBox(ctx: Context, v: FloatArray?, landscape: Boolean) {
+        val k = lk(if (landscape) "wheel_box_l" else "wheel_box_p")
+        sp(ctx).edit().apply { if (v == null) remove(k) else putString(k, v.joinToString(",")) }.apply()
+    }
+
+    /** v6.0 겹침 정도 (%) — 스타일마다 따로. 0 = 딱 붙음 ~ 60 = 많이 겹침 */
+    fun wheelOverlap(ctx: Context, stack: Boolean): Int =
+        sp(ctx).getInt(if (stack) "stack_ov" else "wheel_ov",
+            if (stack) tv.gapja.monitor.core.WheelGeom.STACK_OVERLAP_DEF else tv.gapja.monitor.core.WheelGeom.WHEEL_OVERLAP_DEF)
+            .coerceIn(0, tv.gapja.monitor.core.WheelGeom.OVERLAP_MAX)
+    fun setWheelOverlap(ctx: Context, stack: Boolean, v: Int) =
+        sp(ctx).edit().putInt(if (stack) "stack_ov" else "wheel_ov", v.coerceIn(0, tv.gapja.monitor.core.WheelGeom.OVERLAP_MAX)).apply()
 
     /** 회전 스타일 — 가운데 원 위·아래로 보이는 칸 수 (4~6) */
     fun wheelSlots(ctx: Context): Int = sp(ctx).getInt("wheel_slots", 5).coerceIn(4, 6)
@@ -423,6 +450,19 @@ object Prefs {
     /** 게임 위에 능력치 창(아이콘 + 숫자)을 보일지 */
     fun statShow(ctx: Context): Boolean = sp(ctx).getBoolean("stat_show", true)
     fun setStatShow(ctx: Context, on: Boolean) = sp(ctx).edit().putBoolean("stat_show", on).apply()
+
+    // ── v6.0 능력치 숫자 알림 (개발자용) — 구간 알림이 울릴 때 지금 숫자를 띄운다 · 공증 터짐은 빨간 숫자 ──
+
+    fun statPopOn(ctx: Context): Boolean = sp(ctx).getBoolean("stat_pop_on", true)
+    fun setStatPopOn(ctx: Context, on: Boolean) = sp(ctx).edit().putBoolean("stat_pop_on", on).apply()
+
+    /** 능력치 숫자 상자 (화면 비율 왼·위·오른·아래) — 세로/가로 화면마다 따로. 없으면 null (= 능력치 줄 바로 위) */
+    fun statPopBox(ctx: Context, landscape: Boolean): FloatArray? =
+        parseFloats(sp(ctx).getString(if (landscape) "stat_pop_box_l" else "stat_pop_box_p", null), 4)
+    fun setStatPopBox(ctx: Context, v: FloatArray?, landscape: Boolean) {
+        val k = if (landscape) "stat_pop_box_l" else "stat_pop_box_p"
+        sp(ctx).edit().apply { if (v == null) remove(k) else putString(k, v.joinToString(",")) }.apply()
+    }
 
     /** 이 능력치의 구간 소리를 쓸지 (사용 / 미사용) */
     fun statVoiceOn(ctx: Context, st: StatTiers.Stat): Boolean = sp(ctx).getBoolean("stat_voice_${st.key}", true)

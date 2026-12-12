@@ -51,6 +51,9 @@ class StatReader private constructor(
     /** 마지막으로 찾은 능력치 줄의 높이 (띠 안 y, 원래 크기) — 기록용 */
     var lastRowY: Int = -1
         private set
+    /** v6.0 마지막으로 찾은 능력치 줄 둘레 (띠 안 왼·위·오른·아래, 아래 숫자 칸까지) — 아이콘 2개 이상일 때만 */
+    var lastRowBox: IntArray? = null
+        private set
 
     /** 다른 화면으로 바뀌었을 때 (회전 등) 처음부터 다시 찾는다 */
     fun resetSearch() { lockedFactor = null; rr = 0; missCount = 0 }
@@ -130,6 +133,9 @@ class StatReader private constructor(
             if (icons.isNotEmpty()) {
                 missCount = 0
                 lastRowY = icons.map { it.y }.sorted()[icons.size / 2]
+                if (icons.size >= 2) lastRowBox = intArrayOf(
+                    icons.minOf { it.x }, icons.minOf { it.y },
+                    icons.maxOf { it.x + it.w }, icons.maxOf { max(it.y + it.h, it.y + (67 * useScale).roundToInt()) })
             } else if (lockedFactor == null) {
                 rr++                      // 이 배율로는 못 찾음 → 다음 배율
             } else if (++missCount >= UNLOCK_AFTER) {

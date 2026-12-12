@@ -89,6 +89,16 @@ object Bus {
 
     fun statCrash() { main.post { statCrashAt = android.os.SystemClock.uptimeMillis(); fireChange() } }
 
+    // ── v6.0 능력치 숫자 알림 (개발자용) ──
+
+    /** 능력치 숫자를 띄울 때 부른다 (오버레이가 받는다) — key: 능력치, text: "420" · "-250%", kind: StatPopView.KIND_* */
+    var onStatPop: ((String, String, Int) -> Unit)? = null
+
+    fun statPop(key: String, text: String, kind: Int) { main.post { onStatPop?.invoke(key, text, kind) } }
+
+    /** 마지막으로 찾은 능력치 줄 자리 (화면 비율 왼·위·오른·아래, 숫자 칸까지) — 능력치 숫자 상자의 처음 자리 */
+    @Volatile var statRow: FloatArray? = null
+
     /** 일시정지 중인지 (보스설정 메뉴 글자를 바꾼다) */
     @Volatile var paused: Boolean = false
 

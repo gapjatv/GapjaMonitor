@@ -10,6 +10,7 @@ import android.graphics.RectF
 import android.graphics.Typeface
 import android.view.View
 import android.view.animation.LinearInterpolator
+import tv.gapja.monitor.core.WheelGeom
 import tv.gapja.monitor.core.WheelPlan
 import kotlin.math.max
 import kotlin.math.min
@@ -25,8 +26,11 @@ import kotlin.math.min
  *   • v5.9 가운데 큰 원 테두리 = 위험 경보까지 남은 시간. 12시부터 시계 방향으로 줄어들고 다 없어지면 경보
  *     (태초 초록 · 침공 주황). 경보가 없는 보스는 테두리가 꽉 찬 채로 있다.
  *   • 보스가 바뀌면 0.48초 동안 부드럽게 옮겨 간다. 판이 끝나면 아래에서 위로 차례로 흐려지며 사라진다.
+ *   • v6.0 두 가지 모양 — 회전 스타일(칸마다 작아짐) / 겹침 스타일(가운데만 크고 나머지는 같은 크기로 겹침, stack = true)
+ *   • v6.0 [위치조절] 의 네 모서리 점으로 정한 상자 안에 한 줄로 놓는다 — 세로가 길면 세로 줄, 가로가 길면 가로 줄
+ *     (가로 줄이면 지난 보스는 왼쪽, 예상 · 시공 · 돌아온 보스는 오른쪽). 크기 · 간격 계산은 [WheelGeom].
  *
- * 창(이 뷰) 가운데 = 가운데 큰 원의 가운데.
+ * 창(이 뷰) = 상자 + 둘레 여백(모서리 점 · 움직임이 잘리지 않게). 창 가운데 = 상자 가운데 = 가운데 큰 원의 가운데.
  */
 class BossWheelView(ctx: Context) : View(ctx) {
 
@@ -35,9 +39,38 @@ class BossWheelView(ctx: Context) : View(ctx) {
 
     private val circles = BossCircles(ctx)
 
-    /** 가운데 원 지름 (px) */
-    var d0: Float = dpf(72f)
-        set(v) { if (field != v) { field = v; rebuildTargets(); invalidate() } }
+    // ── v6.0 상자 · 모양 ──
+    /** 겹침 스타일인지 (false = 회전 스타일) */
+    var stack: Boolean = false
+        private set
+    /** 상자 가로 · 세로 (px) · 둘레 여백 */
+    var boxW: Float = dpf(100f)
+        private set
+    var boxH: Float = dpf(400f)
+        private set
+    var margin: Float = dpf(20f)
+        private set
+    /** 지금 크기 · 간격 */
+    var geo: WheelGeom.Geo = WheelGeom.compute(false, boxW, boxH, dpf(PAD_DP), WheelGeom.WHEEL_OVERLAP_DEF, 5)
+        private set
+
+    /** 상자 · 모양을 바꾼다 (바뀐 게 있을 때만 다시 계산) */
+    fun setBox(stack: Boolean, w: Float, h: Float, margin: Float, overlapPct: Int, maxSide: Int) {
+        val key = "$stack|$w|$h|$margin|$overlapPct|$maxSide"
+        if (key == boxKey) return
+        boxKey = key
+        val wasVertical = geo.vertical
+        val before = if (slots.isNotEmpty() && sweep == null) current().filter { it.a > 0.01f }.associateBy { it.key } else null
+        this.stack = stack; boxW = w; boxH = h; this.margin = margin
+        geo = WheelGeom.compute(stack, w, h, dpf(PAD_DP), overlapPct, maxSide)
+        if (before != null && wasVertical != geo.vertical) {
+            // 세로 줄 ⇄ 가로 줄로 바뀌면 지금 모습에서 새 자리로 부드럽게 옮겨 간다
+            toMap = slots.associate { it.key to stateFor(it) }
+            startMove(before)
+        } else rebuildTargets()
+        invalidate()
+    }
+    private var boxKey = ""
 
     /** 위치조절 중이면 점선 테두리와 크기 손잡이 */
     var editing: Boolean = false
@@ -53,9 +86,13 @@ class BossWheelView(ctx: Context) : View(ctx) {
      */
     var warnLeft: ((String) -> Float)? = null
 
-    /** 화면에 그리는 한 원의 값 (y 는 창 가운데 기준) */
+    /** 화면에 그리는 한 원의 값 (x · y 는 창 가운데 기준) */
     private class St(val key: String, val boss: String, val label: String, val kind: Int,
-                     val side: Int, val pos: Int, val y: Float, val d: Float, val a: Float)
+                     val side: Int, val pos: Int, val x: Float, val y: Float, val d: Float, val a: Float) {
+        /** 같은 값에서 자리 · 크기 · 진하기만 바꾼 것 */
+        fun at(x: Float, y: Float, d: Float, a: Float, side: Int = this.side, pos: Int = this.pos, kind: Int = this.kind) =
+            St(key, boss, label, kind, side, pos, x, y, d, a)
+    }
 
     private var slots: List<WheelPlan.Slot> = emptyList()
     private var fromMap: Map<String, St> = emptyMap()
@@ -73,17 +110,17 @@ class BossWheelView(ctx: Context) : View(ctx) {
     val sweeping: Boolean get() = sweep != null
 
     // ── 크기 · 자리 ──
-    private fun diam(pos: Int): Float = if (pos <= 0) d0 else d0 * SIZES[min(pos, SIZES.size) - 1]
-    private fun offset(pos: Int): Float {
-        var o = 0f
-        for (j in 1..pos) o += (diam(j - 1) / 2f + diam(j) / 2f) * OV
-        return o
-    }
+    private fun diam(pos: Int): Float = geo.size(pos)
+    private fun offset(pos: Int): Float = geo.offset(pos)
+    /** 줄 방향(세로 줄이면 y, 가로 줄이면 x)으로 m 만큼, 반대 방향은 0 */
+    private fun axis(m: Float): Pair<Float, Float> = if (geo.vertical) Pair(0f, m) else Pair(m, 0f)
+    /** 줄 방향 좌표 */
+    private fun mainOf(s: St): Float = if (geo.vertical) s.y else s.x
 
     private fun stateFor(s: WheelPlan.Slot): St {
-        val y = s.side * offset(s.pos)
-        val a = if (s.kind == WheelPlan.KIND_RING && s.pos > 0) ALPHAS[min(s.pos, ALPHAS.size) - 1] else 1f
-        return St(s.key, s.boss, s.label, s.kind, s.side, s.pos, y, diam(s.pos), a)
+        val (x, y) = axis(s.side * offset(s.pos))
+        val a = if (s.kind == WheelPlan.KIND_RING && s.pos > 0) geo.alpha(s.pos) else 1f
+        return St(s.key, s.boss, s.label, s.kind, s.side, s.pos, x, y, diam(s.pos), a)
     }
 
     private fun rebuildTargets() {
@@ -107,6 +144,12 @@ class BossWheelView(ctx: Context) : View(ctx) {
         slots = newSlots
         toMap = newSlots.associate { it.key to stateFor(it) }
         if (!animate) { fromMap = toMap; t = 1f; invalidate(); return }
+        startMove(now)
+    }
+
+    /** now(지금 보이는 모습)에서 toMap 으로 0.48초 동안 옮겨 간다 */
+    private fun startMove(now: Map<String, St>) {
+        val old = anim; anim = null; old?.cancel()
         fromMap = now
         t = 0f
         anim = ValueAnimator.ofFloat(0f, 1f).apply {
@@ -129,7 +172,7 @@ class BossWheelView(ctx: Context) : View(ctx) {
         val old = anim; anim = null; old?.cancel()
         slots = emptyList(); toMap = emptyMap(); fromMap = emptyMap(); t = 1f
         if (items.isEmpty()) { invalidate(); onEnd(); return }
-        sweep = items.sortedByDescending { it.y }       // 아래(큰 y)부터
+        sweep = items.sortedByDescending { mainOf(it) }       // 아래(가로 줄이면 오른쪽)부터
         sweepEnd = onEnd
         val total = (items.size - 1) * SWEEP_STEP_MS + SWEEP_FADE_MS
         sweepT = 0f
@@ -164,29 +207,32 @@ class BossWheelView(ctx: Context) : View(ctx) {
             val a = fromMap[k]; val b = toMap[k]
             if (a != null && b != null) {
                 if (a.side < 0 && b.side > 0 && b.kind == WheelPlan.KIND_RING) {
-                    // 돌아가기: 위로 빠지며 사라졌다가 → 아래 자리에서 올라오며 나타남
+                    // 돌아가기: 위(가로 줄이면 왼쪽)로 빠지며 사라졌다가 → 아래 자리에서 올라오며 나타남
                     if (e < 0.5f) {
                         val u = e / 0.5f
-                        val topY = -offset(a.pos + 1)
-                        out.add(St(k, b.boss, b.label, b.kind, a.side, a.pos, lerp(a.y, topY, u),
-                            lerp(a.d, diam(a.pos + 1), u), a.a * (1 - u)))
+                        val (tx, ty) = axis(-offset(a.pos + 1))
+                        out.add(a.at(lerp(a.x, tx, u), lerp(a.y, ty, u), lerp(a.d, diam(a.pos + 1), u), a.a * (1 - u),
+                            kind = b.kind))
                     } else {
                         val u = (e - 0.5f) / 0.5f
-                        out.add(St(k, b.boss, b.label, b.kind, b.side, b.pos, lerp(b.y + b.d * 0.8f, b.y, u),
-                            b.d, b.a * u))
+                        val (sx, sy) = axis(b.d * 0.8f * (1 - u))
+                        out.add(b.at(b.x + sx, b.y + sy, b.d, b.a * u))
                     }
                 } else {
-                    out.add(St(k, b.boss, b.label, b.kind, b.side, b.pos, lerp(a.y, b.y, e), lerp(a.d, b.d, e),
-                        lerp(a.a, b.a, e)))
+                    out.add(b.at(lerp(a.x, b.x, e), lerp(a.y, b.y, e), lerp(a.d, b.d, e), lerp(a.a, b.a, e)))
                 }
             } else if (b != null) {
                 // 새로 나타남 — 가운데 보스는 작게 시작해서 커지고, 나머지는 살짝 미끄러지며
-                val d = if (b.kind == WheelPlan.KIND_CENTER) b.d * lerp(0.55f, 1f, e) else b.d
-                val y = if (b.kind == WheelPlan.KIND_CENTER) b.y else lerp(b.y + b.side * dpf(10f), b.y, e)
-                out.add(St(k, b.boss, b.label, b.kind, b.side, b.pos, y, d, b.a * e))
+                if (b.kind == WheelPlan.KIND_CENTER) {
+                    out.add(b.at(b.x, b.y, b.d * lerp(0.55f, 1f, e), b.a * e))
+                } else {
+                    val (sx, sy) = axis(b.side * dpf(10f) * (1 - e))
+                    out.add(b.at(b.x + sx, b.y + sy, b.d, b.a * e))
+                }
             } else if (a != null) {
-                // 사라짐 — 위로 조금 올라가며 흐려짐
-                out.add(St(k, a.boss, a.label, a.kind, a.side, a.pos, a.y - dpf(12f) * e, a.d, a.a * (1 - e)))
+                // 사라짐 — 위(가로 줄이면 왼쪽)로 조금 가며 흐려짐
+                val (sx, sy) = axis(-dpf(12f) * e)
+                out.add(a.at(a.x + sx, a.y + sy, a.d, a.a * (1 - e)))
             }
         }
         return out
@@ -218,25 +264,38 @@ class BossWheelView(ctx: Context) : View(ctx) {
             .thenBy { it.kind })
         for (s in order) {
             var a = s.a
+            var x = s.x
             var y = s.y
             if (sw != null) {
                 val i = sw.indexOf(s)
                 val p = ((sweepT - i * SWEEP_STEP_MS) / SWEEP_FADE_MS).coerceIn(0f, 1f)
                 a *= (1 - p)
-                y -= dpf(16f) * p
+                val (dx, dy) = axis(-dpf(16f) * p)
+                x += dx; y += dy
             }
             if (a <= 0.01f || s.d < 4f) continue
-            drawCircle(c, s, cx, cy + y, s.d, a)
+            drawCircle(c, s, cx + x, cy + y, s.d, a)
         }
         if (editing) {
-            val m = dpf(2f)
+            // v6.0: 상자 점선 + 네 모서리 점 + 이름표
+            val b = boxRect()
             dashPaint.strokeWidth = dpf(1.5f)
-            rf.set(m, m, width - m, height - m)
-            c.drawRoundRect(rf, dpf(12f), dpf(12f), dashPaint)
-            val (hx, hy) = handlePos()
-            c.drawCircle(hx, hy, dpf(9f), handlePaint)
+            c.drawRoundRect(b, dpf(12f), dpf(12f), dashPaint)
             handleRim.strokeWidth = dpf(1.5f)
-            c.drawCircle(hx, hy, dpf(9f), handleRim)
+            for ((hx, hy) in corners()) {
+                c.drawCircle(hx, hy, dpf(9f), handlePaint)
+                c.drawCircle(hx, hy, dpf(9f), handleRim)
+            }
+            val label = "보스 사진"
+            textPaint.textSize = dpf(11f); textPaint.alpha = 255
+            val tw = textPaint.measureText(label)
+            val ph = dpf(20f)
+            val py = b.top
+            rf.set(b.centerX() - tw / 2f - dpf(8f), py - ph / 2f, b.centerX() + tw / 2f + dpf(8f), py + ph / 2f)
+            pillPaint.color = Color.parseColor("#F0101A24")
+            c.drawRoundRect(rf, ph / 2f, ph / 2f, pillPaint)
+            val fm = textPaint.fontMetrics
+            c.drawText(label, rf.centerX(), rf.centerY() - (fm.ascent + fm.descent) / 2f, textPaint)
         }
         // v5.9: 경보 테두리가 줄어드는 중이면 0.08초마다, 아니면 0.5초마다 다시 본다 (막 걸린 경보 타이머를 놓치지 않게)
         if (sw == null && hasContent && !editing && warnLeft != null) {
@@ -325,27 +384,32 @@ class BossWheelView(ctx: Context) : View(ctx) {
         }
     }
 
-    /** 크기 손잡이 자리 — 가운데 원 오른쪽 아래 */
-    private fun handlePos(): Pair<Float, Float> {
+    /** 상자 (창 안 좌표) */
+    private fun boxRect(): RectF {
         val cx = width / 2f; val cy = height / 2f
-        val r = d0 / 2f
-        return Pair(min(width - dpf(11f), cx + r * 0.78f), cy + r * 0.78f)
+        return RectF(cx - boxW / 2f, cy - boxH / 2f, cx + boxW / 2f, cy + boxH / 2f)
     }
 
-    /** 크기 손잡이를 눌렀는지 */
-    fun hitHandle(x: Float, y: Float): Boolean {
-        val (hx, hy) = handlePos()
-        val dx = x - hx; val dy = y - hy
-        return dx * dx + dy * dy <= dpf(26f) * dpf(26f)
+    /** 네 모서리 점 — 0 왼쪽 위 · 1 오른쪽 위 · 2 왼쪽 아래 · 3 오른쪽 아래 */
+    private fun corners(): List<Pair<Float, Float>> {
+        val b = boxRect()
+        return listOf(Pair(b.left, b.top), Pair(b.right, b.top), Pair(b.left, b.bottom), Pair(b.right, b.bottom))
+    }
+
+    /** 모서리 점을 눌렀으면 그 번호 (0~3), 아니면 -1 */
+    fun hitCorner(x: Float, y: Float): Int {
+        var best = -1
+        var bd = dpf(28f) * dpf(28f)
+        corners().forEachIndexed { i, (hx, hy) ->
+            val d = (x - hx) * (x - hx) + (y - hy) * (y - hy)
+            if (d <= bd) { bd = d; best = i }
+        }
+        return best
     }
 
     companion object {
-        /** 가운데에서 1~6칸 크기 (가운데 원 대비) — 위·아래 같다 */
-        val SIZES = floatArrayOf(0.75f, 0.64f, 0.55f, 0.48f, 0.43f, 0.39f)   // v5.9: 끝 쪽이 잘 보이게 조금씩 키움
-        /** 1~6칸 진하기 */
-        val ALPHAS = floatArrayOf(0.96f, 0.84f, 0.72f, 0.60f, 0.50f, 0.42f)
-        /** 원끼리 겹침 (작을수록 더 겹침) */
-        const val OV = 0.74f
+        /** 상자 안쪽 여백 (dp) — 테두리 · 그림자가 상자 밖으로 나가지 않게 */
+        const val PAD_DP = 4f
         const val MOVE_MS = 480L
         const val SWEEP_STEP_MS = 55L
         const val SWEEP_FADE_MS = 320L
@@ -358,17 +422,5 @@ class BossWheelView(ctx: Context) : View(ctx) {
 
         private fun ease(x: Float) = x * x * (3 - 2 * x)
         private fun lerp(a: Float, b: Float, t: Float) = a + (b - a) * t
-
-        /** 가운데에서 맨 끝 칸(maxSide)까지 원이 닿는 거리 — 창 높이를 정할 때 */
-        fun reach(d0: Float, maxSide: Int): Float {
-            var o = 0f
-            var prev = d0
-            for (j in 1..maxSide) {
-                val dj = d0 * SIZES[min(j, SIZES.size) - 1]
-                o += (prev / 2f + dj / 2f) * OV
-                prev = dj
-            }
-            return o + prev / 2f
-        }
     }
 }

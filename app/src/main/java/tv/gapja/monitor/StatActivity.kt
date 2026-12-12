@@ -95,6 +95,10 @@ class StatActivity : AppCompatActivity() {
         col.addView(check("게임 위 능력치 화면 보이기", Prefs.statShow(this)) {
             Prefs.setStatShow(this, it)
         })
+        // v6.0: 구간 소리가 울릴 때 지금 숫자를 한 번 띄운다 (자리 · 크기는 [위치조절])
+        col.addView(check("알릴 때 숫자 띄우기 (자리는 위치조절에서)", Prefs.statPopOn(this)) {
+            Prefs.setStatPopOn(this, it)
+        })
         col.addView(check("내려갈 때도 그 구간 읽기 (기본: 올라갈 때만)", Prefs.statDownAlso(this)) {
             Prefs.setStatDownAlso(this, it)
         })
@@ -108,7 +112,7 @@ class StatActivity : AppCompatActivity() {
     private fun addCrashCard() {
         val card = card("#FF3B2A2A")
         card.addView(title("💥 공증 터짐 (마마 캐릭터가 죽었을 때)", "#FFFF7675"))
-        card.addView(small("공증이 한 번에 아래 숫자(%) 이상 떨어지면 알립니다. 게임 위 능력치 창의 공증 숫자도 잠깐 빨갛게 바뀝니다."))
+        card.addView(small("공증이 한 번에 아래 숫자(%) 이상 떨어지면 알립니다. 게임 위 능력치 창의 공증 숫자도 잠깐 빨갛게 바뀌고, 숫자 띄우기 자리에 떨어진 만큼(예: -250%)이 빨갛게 떠요."))
         card.addView(check("공증 터짐 알림 사용", Prefs.statCrashOn(this)) { Prefs.setStatCrashOn(this, it) })
         val row = hrow()
         row.addView(TextView(this).apply { text = "떨어진 양 "; setTextColor(Color.WHITE); textSize = 13f })
