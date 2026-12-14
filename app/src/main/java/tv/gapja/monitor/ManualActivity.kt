@@ -12,7 +12,7 @@ import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 
 /**
- * 자세한 사용설명서 (v6.0) — 메인 화면 맨 아래 [📖 자세한 사용설명서] 버튼으로 연다.
+ * 자세한 사용설명서 (v6.1) — 메인 화면 맨 아래 [📖 자세한 사용설명서] 버튼으로 연다.
  *
  * 메인 화면에는 꼭 필요한 짧은 글만 두고, 설명은 모두 여기에 모은다.
  *   • 맨 위에 제목 버튼(목차) — 누르면 그 설명으로 바로 내려간다

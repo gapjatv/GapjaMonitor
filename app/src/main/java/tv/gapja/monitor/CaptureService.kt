@@ -276,11 +276,12 @@ class CaptureService : Service() {
 
         // 감시 영역 = 폰(태블릿) 화면 전체 (상태바·내비게이션 바까지 포함한 실제 크기)
         val dm: DisplayMetrics = resources.displayMetrics
-        val (w, h) = screenSize()
+        // v6.1: 4K 처럼 아주 큰 화면은 짧은 변 1440 으로 줄여서 받는다 (인식은 어차피 짧은 변 1080 기준으로 맞춘다)
+        val (w, h, dpi) = captureSize()
         try {
             reader = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 2)
             virtualDisplay = proj.createVirtualDisplay(
-                "BossCapture", w, h, dm.densityDpi,
+                "BossCapture", w, h, dpi,
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
                 reader!!.surface, null, handlerOn()
             )
@@ -447,6 +448,23 @@ class CaptureService : Service() {
     }
 
     /** 지금 화면의 실제 크기 (회전하면 가로·세로가 바뀐다) */
+    /**
+     * v6.1: 화면 공유로 받을 크기 (가로, 세로, dpi).
+     * 4K(짧은 변 2160) · QHD+ 태블릿처럼 짧은 변이 1440 보다 크면 1440 으로 줄여서 받는다.
+     * 인식은 어차피 '짧은 변 1080' 기준으로 맞춰서 하므로 결과는 같고, 한 장에 드는 메모리 · 복사 시간 · 발열이 줄어든다.
+     * (시험: 4K 세로 화면 그대로 0.950 · 1440 으로 줄여 받기 0.952 — 같은 사진으로 같은 점수)
+     */
+    private fun captureSize(): Triple<Int, Int, Int> {
+        val (w, h) = screenSize()
+        val dpi = resources.displayMetrics.densityDpi
+        val short = min(w, h)
+        if (short <= CAPTURE_MAX_SHORT) return Triple(w, h, dpi)
+        val f = CAPTURE_MAX_SHORT.toDouble() / short
+        val cw = max(2, (Math.round(w * f).toInt() / 2) * 2)
+        val ch = max(2, (Math.round(h * f).toInt() / 2) * 2)
+        return Triple(cw, ch, max(1, Math.round(dpi * f).toInt()))
+    }
+
     private fun screenSize(): Pair<Int, Int> {
         val dm: DisplayMetrics = resources.displayMetrics
         var w = dm.widthPixels
@@ -471,12 +489,12 @@ class CaptureService : Service() {
 
     private fun resizeCapture() {
         val vd = virtualDisplay ?: return
-        val (w, h) = screenSize()
+        val (w, h, dpi) = captureSize()
         val old = reader
         if (old != null && old.width == w && old.height == h) return
         try {
             val nr = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 2)
-            vd.resize(w, h, resources.displayMetrics.densityDpi)
+            vd.resize(w, h, dpi)
             vd.surface = nr.surface
             reader = nr
             try { old?.close() } catch (_: Exception) {}
@@ -602,6 +620,7 @@ class CaptureService : Service() {
 
             // v5.0: 가로 화면이면 그 안의 세로 게임 화면(양옆 검은 띠)을 찾아 둔다 — 기본 인식위치를 그 안에 맞추는 데 쓴다
             updateGameArea(scr, now)
+            portraitK = portraitScale(scr)
 
             // 로비·공통로비·배속 표시는 전체 화면에서 찾는다 (v3.6)
             val lobbyRg = noZone
@@ -677,10 +696,35 @@ class CaptureService : Service() {
      *   • rg 가 비어 있으면 전체 화면 (로비·배속)
      *   • 보스는 사진이 구역보다 크면 찾을 수 없다 → 빈 목록 (전체 화면으로 대신 찾지 않는다)
      */
-    private fun fitting(rg: List<Mat>, scr: Mat, tpl: Mat): List<Mat> {
+    // ── v6.1 가로 화면 · 4K 크기 맞춤 ─────────────────────────────
+    //  앱에 들어 있는 기기 사진(templates_phone · templates_mumu · png 저장소에서 들어온 사진)과 숨은 기본 사진은
+    //  세로 화면 · 게임이 화면 폭을 꽉 채운 상태에서 찍었다. 뮤뮤를 가로 화면(가운데 세로 게임 + 양옆 검은 띠)으로 쓰면
+    //  게임이 그만큼 작게 보이므로 그 사진들만 게임 폭만큼 줄여서 비교한다. 이 기기에서 직접 등록한 사진은 그대로.
+    //  (시험: 가로 1080p 0.69 → 0.90, 가로 4K 0.69 → 0.93 · 세로 4K 는 짧은 변 1080 기준으로 맞춰서 원래대로 0.95)
+
+    /** 세로에서 찍은 사진 크기 맞춤 배율 (세로 화면 = 1) */
+    private var portraitK = 1.0
+
+    private fun portraitScale(scr: Mat): Double {
+        val w = scr.cols(); val h = scr.rows()
+        if (w <= h) return 1.0
+        val a = Bus.gameArea ?: return 1.0
+        val gameW = (a[1] - a[0]) * w / downscale
+        return (gameW / REF_SHORT_SIDE).coerceIn(0.4, 1.0)
+    }
+
+    /** 그 사진을 비교할 때 쓰는 축소 배율 — 앱에 들어 있는 세로 사진이면 가로 화면 크기 맞춤까지 */
+    private fun dsFor(fileName: String?): Double {
+        if (fileName == null || portraitK >= 0.999) return downscale
+        val portraitShot = templates.isBuiltin(fileName) ||
+                (templates.isDeviceBundled(fileName) && !templates.isUser(fileName))
+        return if (portraitShot) downscale * portraitK else downscale
+    }
+
+    private fun fitting(rg: List<Mat>, scr: Mat, tpl: Mat, ds: Double = downscale): List<Mat> {
         if (rg.isEmpty()) return listOf(scr)
-        val w = tpl.cols() * downscale
-        val h = tpl.rows() * downscale
+        val w = tpl.cols() * ds
+        val h = tpl.rows() * ds
         val ok = rg.filter { it.cols() >= w && it.rows() >= h }
         if (ok.isNotEmpty()) return ok
         val k = "${tpl.cols()}x${tpl.rows()}"
@@ -692,9 +736,9 @@ class CaptureService : Service() {
     }
 
     /** 구역들에서 각각 찾아 가장 높은 점수를 돌려준다 (구역이 비어 있으면 전체 화면, 맞는 구역이 없으면 '못 찾음') */
-    private fun searchIn(rg: List<Mat>, scr: Mat, tpl: Mat, find: (Mat) -> MatchOutcome): ZoneHit {
+    private fun searchIn(rg: List<Mat>, scr: Mat, tpl: Mat, ds: Double = downscale, find: (Mat) -> MatchOutcome): ZoneHit {
         var best: ZoneHit? = null
-        for (m in fitting(rg, scr, tpl)) {
+        for (m in fitting(rg, scr, tpl, ds)) {
             val o = find(m)
             if (best == null || o.score > best.out.score) best = ZoneHit(o, m)
         }
@@ -730,7 +774,8 @@ class CaptureService : Service() {
             // 이 기기에서 찍은 로비 사진은 높은 기준, PC 사진은 기준값 + 윤곽선 검사
             val phone = templates.isPhoneShot(fn)
             val th = if (phone) PcDefaults.LOBBY_THRESHOLD_PHONE else PcDefaults.LOBBY_THRESHOLD
-            val zh = searchIn(rg, scr, t) { matcher.multiScale(it, t, th, downscale = downscale) }
+            val ds = dsFor(fn)
+            val zh = searchIn(rg, scr, t, ds) { matcher.multiScale(it, t, th, downscale = ds) }
             val r = zh.out
             if (r.score < th) continue
             if (!phone && matcher.verifyEdge(zh.rg, t, r.x, r.y, r.w, r.h) < PcDefaults.LOBBY_MIN_EDGE) continue
@@ -1018,11 +1063,13 @@ class CaptureService : Service() {
         val inv = session.mode == GameMode.INVASION
         fun pick(n: String): String =
             if (inv && templates.get("침공_$n.png") != null) "침공_$n.png" else "$n.png"
-        val t2 = templates.get(pick("2배속상태"))
-        val t1 = templates.get(pick("1배속상태"))
+        val f2 = pick("2배속상태"); val f1 = pick("1배속상태")
+        val t2 = templates.get(f2)
+        val t1 = templates.get(f1)
         val th = PcDefaults.SPEED_THRESHOLD
-        val s2 = t2?.let { t -> searchIn(rg, scr, t) { matcher.multiScale(it, t, th, downscale = downscale) }.out.score } ?: 0.0
-        val s1 = t1?.let { t -> searchIn(rg, scr, t) { matcher.multiScale(it, t, th, downscale = downscale) }.out.score } ?: 0.0
+        val d2 = dsFor(f2); val d1 = dsFor(f1)
+        val s2 = t2?.let { t -> searchIn(rg, scr, t, d2) { matcher.multiScale(it, t, th, downscale = d2) }.out.score } ?: 0.0
+        val s1 = t1?.let { t -> searchIn(rg, scr, t, d1) { matcher.multiScale(it, t, th, downscale = d1) }.out.score } ?: 0.0
         val newSpeed = when {
             s2 >= th && s1 >= th -> when {
                 s2 - s1 >= PcDefaults.SPEED_MARGIN -> 2
@@ -1150,8 +1197,10 @@ class CaptureService : Service() {
         // 발열 줄이기: 이 기기에서 직접 등록한 사진은 크기가 거의 같으므로 크기 비교를 3단계만 한다
         val scales = if (Prefs.powerSave(this) && templates.bossFileIsUser(name, session.mode))
             NARROW_SCALES else BossCatalog.SCALES
+        // v6.1: 앱에 들어 있는 세로 사진이면 가로 화면 크기 맞춤까지
+        val ds0 = dsFor(usedFile)
         // v3.5: 감시 구역이 있으면 그 안에서만 찾는다 (rgn = 가장 잘 맞은 구역 — 윤곽선·조각 검사도 그 구역에서)
-        val first = searchIn(rg, scr, tpl) { matcher.multiScale(it, tpl, th, scales = scales, downscale = downscale) }
+        val first = searchIn(rg, scr, tpl, ds0) { matcher.multiScale(it, tpl, th, scales = scales, downscale = ds0) }
         var out = first.out
         var rgn = first.rg
         var ok = out.score >= th
@@ -1160,7 +1209,7 @@ class CaptureService : Service() {
         val inBand = !ok && out.score >= th - BossCatalog.RESCUE_BAND
         if (inBand) {
             // ② 보충 크기
-            val rz = searchIn(rg, scr, tpl) { matcher.rescueScales(it, tpl, th, downscale) }
+            val rz = searchIn(rg, scr, tpl, ds0) { matcher.rescueScales(it, tpl, th, ds0) }
             if (rz.out.score > out.score) { out = rz.out; rgn = rz.rg }
             ok = out.score >= th
             if (ok) Bus.log("🔎 [구제 인식] $name — 보충 크기 검사로 찾았습니다. " +
@@ -1178,7 +1227,8 @@ class CaptureService : Service() {
                 val ex = templates.get(fn) ?: continue
                 // 숨은 기본 사진은 다른 기기에서 찍은 사진이라 발열 줄이기여도 크기를 넓게 본다
                 val sc = if (phone && !templates.isBuiltin(fn) && Prefs.powerSave(this)) NARROW_SCALES else BossCatalog.SCALES
-                val ez = searchIn(rg, scr, ex) { matcher.multiScale(it, ex, th, scales = sc, downscale = downscale) }
+                val dsx = dsFor(fn)
+                val ez = searchIn(rg, scr, ex, dsx) { matcher.multiScale(it, ex, th, scales = sc, downscale = dsx) }
                 if (ez.out.score > out.score) { out = ez.out; rgn = ez.rg }
                 if (out.score >= th) {
                     ok = true
@@ -1193,7 +1243,7 @@ class CaptureService : Service() {
             // ④ 타일 분할 투표 (마지막 수단, 쿨다운으로 비용 상한)
             if (!ok && Prefs.tileMinAgree(this) > 0 && session.canTileVote(name, now)) {
                 session.markTileVote(name, now)
-                val tv = matcher.tileVote(rgn, tpl, scale = out.scale, downscale = downscale)
+                val tv = matcher.tileVote(rgn, tpl, scale = out.scale, downscale = ds0)
                 if (tv.agree >= Prefs.tileMinAgree(this) && tv.score >= Prefs.tileMinScore(this)) {
                     // 타일구제는 깐깐 검사 대상이 아니어도 윤곽선 검증을 통과해야 한다
                     val need = max(BossCatalog.MIN_EDGE_SCORE, BossCatalog.TILE_RESCUE_MIN_EDGE)
@@ -2048,6 +2098,8 @@ class CaptureService : Service() {
          */
         /** 인식 기준 화면 크기 — 짧은 변 1080 (1080×1920 기준) */
         const val REF_SHORT_SIDE = 1080.0
+        /** v6.1: 화면 공유로 받는 화면의 짧은 변 최대값 (4K 대응) */
+        private const val CAPTURE_MAX_SHORT = 1440
 
         /** 서비스가 살아 있는지 */
         fun isAlive(): Boolean = instance != null
